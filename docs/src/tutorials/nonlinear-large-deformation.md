@@ -6,6 +6,75 @@ pieces; `solveField` solves a linear system and does not run Newton iteration.
 The old dedicated total-Lagrangian assembly functions remain in the
 [legacy nonlinear reference](../reference/nonlinear.md).
 
+## Automatic differentiation of a nonlinear weak form
+
+For a single nodal unknown, `Nonlinear` can assemble the residual and its
+consistent Jacobian of the **discretized** weak form in the same quadrature
+loop. It uses the optional ForwardDiff extension (`using ForwardDiff`).
+Existing linear assembly and `solveField` do not require ForwardDiff.
+
+For example, consider temperature-dependent diffusion with
+`q(t,g) = (1 + t^2) * g`. The finite-element form can be written almost
+exactly as the mathematical expression:
+
+```julia
+using LowLevelFEM, ForwardDiff, LinearAlgebra
+
+let
+    structured_rect_mesh(n=4, order=1)
+    T = Field([Material("body")]; type=:ScalarField, dim=2, fieldName=:t)
+    t = scalarField(T, "body", 0.0)
+
+    q = Nonlinear((s, g) -> (1 + s^2) * g)
+    f = ∫(T ⋅ 0.5; Γ="right")
+    support = [BoundaryCondition("left"; field=T, t=0.0)]
+    free = freeDoFs(T, support)
+
+    for i in 1:30
+        r, K = ∫(Grad(T)' ⋅ q(T(t), Grad(T)(t)); Ω="body")
+        R = f - r
+        norm(R.a[free]) < 1e-10 && break
+        t = t + solveField(K, R; support)
+    end
+    r, K = ∫(Grad(T)' ⋅ q(T(t), Grad(T)(t)); Ω="body")
+    @assert norm((f-r).a[free]) < 1e-10
+end
+```
+
+Using `T(t)` or `Grad(T)(t)` constructs deferred pointwise operator
+arguments; it does not interpolate a new field in advance. The user
+function receives the actual values at each quadrature point. Both the
+residual and its derivative use those same values. One-component operator
+outputs are scalars; multi-component outputs are vectors in the existing DSL
+component order.
+
+The same interface works for a vector or tensor unknown, including composed
+operators (e.g. `B = A₁ ⋅ Grad(U) + A₂ ⋅ U`):
+
+```julia
+B = SymGrad(U)
+σ = Nonlinear(ε -> D₀ * ε + α * dot(ε, ε) * ε)
+r, K = ∫(B' ⋅ σ(B(u)); Ω="body")
+```
+
+Known Number and ScalarField coefficients in operator chains keep their
+usual meaning. To use a spatially varying constitutive matrix directly
+inside a response, pass it as an explicit fixed argument, e.g.
+`σ = Nonlinear((ε,D) -> D*ε)` and `σ(B(u), Dfield)`. Those coefficients
+are sampled in the usual way and held fixed during differentiation;
+dependencies on the unknown must be expressed through operator arguments.
+Functions should use generic Julia arithmetic and must not mutate
+Gauss-point history during evaluation.
+
+This initial interface supports one single-step nodal solution per integral,
+`Ω`/`Γ`, scalar weights, common Gauss rules and threaded CSC assembly.
+Multiple input operators on that same solution are supported. Mixed-field
+nonlinear blocks, GLL, contact linearization, energy-based automatic
+Hessians, stored Gauss-point history and a built-in Newton solver are not
+part of this interface yet. The user controls the iteration and load steps;
+for nonzero prescribed values use homogeneous correction conditions after
+setting the prescribed values in the current solution.
+
 ## Kinematics from a displacement field
 
 For a three-component displacement field `u`, construct the deformation gradient

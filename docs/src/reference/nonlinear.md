@@ -1,4 +1,4 @@
-# Legacy Nonlinear Assembly API
+# Nonlinear Assembly API
 
 ```@meta
 CurrentModule = LowLevelFEM
@@ -9,7 +9,16 @@ for compatibility. Modern [constitutive response and tensor conversion](constitu
 and [DSL nonlinear formulations](../tutorials/nonlinear-large-deformation.md)
 are documented separately.
 
-## Kinematics and Constitutive Terms
+## Automatic differentiation of weak forms
+
+```@docs
+Nonlinear
+```
+
+See the [nonlinear DSL tutorial](../tutorials/nonlinear-large-deformation.md)
+for a complete Newton iteration using the existing linear solver.
+
+## Legacy Kinematics and Constitutive Terms
 
 ```@docs
 nodePositionVector
