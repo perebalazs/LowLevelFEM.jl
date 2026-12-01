@@ -66,14 +66,62 @@ dependencies on the unknown must be expressed through operator arguments.
 Functions should use generic Julia arithmetic and must not mutate
 Gauss-point history during evaluation.
 
-This initial interface supports one single-step nodal solution per integral,
-`Ω`/`Γ`, scalar weights, common Gauss rules and threaded CSC assembly.
-Multiple input operators on that same solution are supported. Mixed-field
-nonlinear blocks, GLL, contact linearization, energy-based automatic
-Hessians, stored Gauss-point history and a built-in Newton solver are not
-part of this interface yet. The user controls the iteration and load steps;
-for nonzero prescribed values use homogeneous correction conditions after
-setting the prescribed values in the current solution.
+## Coupled nonlinear fields and sums
+
+Different fields on the same reference mesh can be supplied to a response.
+Each bound operator argument acts on one Problem; combine different fields
+as separate arguments in the response. Compound tests can span fields.
+For a mixed displacement–pressure formulation, let `U` and `Q` be the
+displacement and pressure descriptors and `u` and `p` their current nodal
+solutions. Define the first Piola stress `P` and the volume constraint `c`
+as pointwise `Nonlinear` functions. For a finite bulk modulus `κ`:
+
+```julia
+G = Grad(U)
+cache = NonlinearAssemblyCache()
+
+r, K = ∫(G' ⋅ P(G(u), Q(p)) +
+         Q ⋅ c(G(u)) -
+         Q ⋅ (1/κ) ⋅ Q; Ω="body", cache)
+```
+
+The result contains the complete block tangent, including the off-diagonal
+derivatives, and a `SystemVector` residual. Field order is the first
+occurrence of each test field, followed by any trial-only fields. A bilinear
+term contributes its action on the current solution to the residual and its
+matrix to the tangent. A known linear load contributes only to the residual,
+with its supplied sign. If a linear trial field has no nonlinear argument
+elsewhere in the sum, specify its current solution with `at=(u,p,...)`.
+
+A Newton correction uses the existing mixed solver:
+
+```julia
+R = f - r
+Δu, Δp = solveField(K, R; support)
+u = u + Δu
+p = p + Δp
+```
+
+For reduced-order fields, MPCs or other constraints, assess convergence in
+the admissible test space, not in the unprojected nodal residual. For
+homogeneous corrections, `LowLevelFEM.prepare_multifield_system(K, R,
+support).B` is the projected free residual in the solver's coordinates.
+
+The optional `NonlinearAssemblyCache` reuses the structural CSC patterns
+between integrations. It does not cache material values or the current
+solution; every residual and tangent is recomputed. Returned matrices remain
+independent. Clear the cache with `empty!(cache)` after remeshing or changing
+the integration topology. Each worker also reuses its local operator
+matrices, product buffers and ForwardDiff configuration during assembly.
+
+The nonlinear DSL supports single-step nodal states, `Ω`/`Γ`, scalar
+weights, a common Gauss rule per nonlinear term and threaded CSC assembly.
+GLL, nonlinear ContactGap linearization, stored Gauss-point history and a
+built-in Newton solver are not included. Energy-based tangents can already
+be obtained by wrapping a ForwardDiff gradient in `Nonlinear`, as shown
+in the development Neo-Hookean example. The user controls the iteration and
+load steps; for nonzero prescribed values use homogeneous correction
+conditions after setting the prescribed values in the current solution.
 
 ## Kinematics from a displacement field
 

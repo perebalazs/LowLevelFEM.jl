@@ -13,6 +13,7 @@ are documented separately.
 
 ```@docs
 Nonlinear
+NonlinearAssemblyCache
 ```
 
 See the [nonlinear DSL tutorial](../tutorials/nonlinear-large-deformation.md)

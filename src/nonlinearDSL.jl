@@ -1,6 +1,6 @@
 # Nonlinear weak forms. Only the local response is differentiated; the
 # existing field, coefficient and sparse assembly storage stays Float64.
-export Nonlinear
+export Nonlinear, NonlinearAssemblyCache
 
 """
     Nonlinear(f)
@@ -16,16 +16,17 @@ using ForwardDiff
 r, K = ∫(B' ⋅ σ(B(u)); Ω="body")
 ```
 
-The integral returns the internal/residual nodal field and its consistent
-tangent `SystemMatrix`, both evaluated at `u`. Load ForwardDiff to assemble
-the tangent. The response function must accept generic real numbers (including
+The integral returns the residual and its consistent tangent
+`SystemMatrix`. For one field the residual is a nodal field; for coupled
+fields it is a `SystemVector` and the tangent is a block `SystemMatrix`.
+Load ForwardDiff to assemble the tangent. The response function must accept generic real numbers (including
 dual numbers) and return a real scalar, vector or matrix with the number of
 components expected by the test operator. Operator arguments with one output
 component are scalars; others are vectors in the existing DSL component order.
 Matrices returned by the response are flattened in column-major order.
 
-Several operator arguments of the same single-step nodal solution can be
-supplied, e.g. `q(T(t), Grad(T)(t))`. Fixed numeric and ScalarField coefficients
+Several operator arguments can be supplied, including different nodal
+solutions on the same mesh, e.g. `q(T(t), Grad(U)(u))`. Fixed numeric and ScalarField coefficients
 (including mixed coefficient matrices) can also be explicit response arguments.
 They are held constant in differentiation. No Gauss-point history is stored.
 """
@@ -69,7 +70,9 @@ function (law::Nonlinear)(args...)
     return _NonlinearResponse(law.fun, args)
 end
 
-struct _NonlinearTerm{A,R}
+abstract type _NonlinearExpr end
+
+struct _NonlinearTerm{A,R} <: _NonlinearExpr
     test::A
     response::R
 end
@@ -87,212 +90,577 @@ function ⋅(a::CompoundChain, r::_NonlinearResponse)
     return _NonlinearTerm(ChainSum(terms), r)
 end
 
-# Keep the optional dependency out of the core package.
-_nonlinear_jacobian(f, x) =
-    error("Nonlinear tangent assembly requires ForwardDiff. Install and load it with `using ForwardDiff`.")
+# A nonlinear sum keeps its linear and nonlinear terms unevaluated until
+# integration. In particular, a bilinear term contributes both K*u and K.
+struct _NonlinearSum{A,B} <: _NonlinearExpr
+    a::A
+    b::B
+end
+struct _NonlinearScale{C,T} <: _NonlinearExpr
+    scale::C
+    term::T
+end
+const _NonlinearLinearExpr = Union{BilinearTerm,CompoundBilinear,WeakExpr,LinearTerm,MatrixChain,WeightedTerm}
++(a::_NonlinearExpr, b::Union{_NonlinearExpr,_NonlinearLinearExpr}) = _NonlinearSum(a,b)
++(a::_NonlinearLinearExpr, b::_NonlinearExpr) = _NonlinearSum(a,b)
+-(a::_NonlinearExpr) = _NonlinearScale(-1.0,a)
+-(a::_NonlinearExpr, b::Union{_NonlinearExpr,_NonlinearLinearExpr}) = a + _NonlinearScale(-1.0,b)
+-(a::_NonlinearLinearExpr, b::_NonlinearExpr) = a + (-b)
+*(c::Union{Number,ScalarField}, a::_NonlinearExpr) = _NonlinearScale(c,a)
+*(a::_NonlinearExpr, c::Union{Number,ScalarField}) = c*a
 
-# MatrixChain stores the factors on the test side, i.e. G' * A₁ * … .
-# The corresponding operator acting on a solution is … * A₁' * G.
-function _prepare_nonlinear_operator(op, P, domain; input=false)
-    terms = _side_terms(op)
-    isempty(terms) && throw(ArgumentError("Empty nonlinear operator."))
-    return map(terms) do t
-        a, mats = _op_and_mats(t.chain)
-        a.P === P || throw(ArgumentError("Nonlinear assembly currently supports one Problem per integral."))
-        input && t.transposed && throw(ArgumentError("A nonlinear input operator must not be transposed."))
-        a.op isa ContactGapOp && throw(ArgumentError("ContactGap is not supported in nonlinear DSL assembly."))
-        (op=a.op, factors=map(m -> _prepare_coefficient(m, domain), mats))
+_nl_weight(w, c) = w === nothing ? c : w*c
+
+function _nonlinear_terms!(entries, expr, weight)
+    if expr isa Union{_NonlinearSum,WeakSum}
+        _nonlinear_terms!(entries, expr.a, weight)
+        _nonlinear_terms!(entries, expr.b, weight)
+    elseif expr isa _NonlinearScale
+        _nonlinear_terms!(entries, expr.term, _nl_weight(weight,expr.scale))
+    elseif expr isa WeakTerm
+        _nonlinear_terms!(entries, expr.term, _nl_weight(weight,expr.coef))
+    elseif expr isa WeightedTerm
+        _nonlinear_terms!(entries, expr.term, _nl_weight(weight,expr.weight))
+    else
+        push!(entries, (expr,weight))
     end
+    return entries
 end
 
-function _nonlinear_operator_at_gp(terms, P, k, h, dh, nn, Jac, elem)
-    B = nothing
-    for term in terms
-        op = term.op
-        G = zeros(op_outdim(op, P), nn * P.pdim)
+# Reusing a cache is opt-in. The structural pattern is copied for each
+# return value, so dropping zeros or modifying a returned matrix cannot
+# corrupt a later assembly.
+"""
+    NonlinearAssemblyCache()
+
+Optional cache of structural CSC patterns for repeated nonlinear integrations
+on the same mesh and physical groups. Pass `cache=cache` to `∫`. Numerical
+values, coefficients, solution fields and Gauss-point data are never cached
+between integrations. Returned matrices remain independent. Call
+`empty!(cache)` after remeshing or changing the integration topology.
+"""
+struct NonlinearAssemblyCache
+    patterns::Vector{Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}}
+end
+NonlinearAssemblyCache() = NonlinearAssemblyCache(Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}[])
+Base.empty!(c::NonlinearAssemblyCache) = (empty!(c.patterns); c)
+_nl_same_domain(a,b) = a === b || (a !== nothing && b !== nothing && a.kind == b.kind && a.name == b.name)
+_nl_pattern(::Nothing, Pu, Ps, dom) = build_csc_pattern(Pu,Ps;domain=dom)
+function _nl_pattern(cache::NonlinearAssemblyCache, Pu, Ps, dom)
+    i = findfirst(e -> e[1] === Pu && e[2] === Ps && _nl_same_domain(e[3],dom), cache.patterns)
+    if i === nothing
+        K = build_csc_pattern(Pu,Ps;domain=dom)
+        push!(cache.patterns,(Pu,Ps,dom,K))
+        return copy(K)
+    end
+    return copy(cache.patterns[i][4])
+end
+
+# Keep the optional dependency out of the core package.
+_nonlinear_ad_workspace(f, x) =
+    error("Nonlinear tangent assembly requires ForwardDiff. Install and load it with `using ForwardDiff`.")
+function _nonlinear_value_jacobian! end
+
+# An operator plan stores the underlying base operator indices and known
+# coefficient factors. Identical base matrices are evaluated only once at
+# each Gauss point and each worker has its own reusable buffers.
+struct _NLOperatorPart
+    base::Int
+    factors::Vector{Any}
+    rows::Vector{Int}
+end
+struct _NLOperatorPlan
+    parts::Vector{_NLOperatorPart}
+    outdim::Int
+    pdim::Int
+end
+
+function _prepare_nonlinear_operator(terms, P, domain, bases; input=false)
+    isempty(terms) && throw(ArgumentError("Empty nonlinear operator."))
+    parts = _NLOperatorPart[]
+    outdim = 0
+    for t in terms
+        a, mats = _op_and_mats(t.chain)
+        a.P === P || throw(ArgumentError("Invalid nonlinear operator field grouping."))
+        input && t.transposed && throw(ArgumentError("A nonlinear input operator must not be transposed."))
+        a.op isa ContactGapOp && throw(ArgumentError("ContactGap is not supported in nonlinear DSL assembly."))
+        base = findfirst(b -> b[1] === P && b[2] === a.op, bases)
+        if base === nothing
+            push!(bases, (P,a.op))
+            base = length(bases)
+        end
+        factors = Any[_prepare_coefficient(m,domain) for m in mats]
+        rows = Int[]
+        n = op_outdim(a.op,P)
+        for C in factors
+            if C isa AbstractMatrix
+                size(C,1) == n || throw(DimensionMismatch("Incompatible nonlinear operator coefficient size."))
+                n = size(C,2)
+            end
+            push!(rows,n)
+        end
+        outdim == 0 && (outdim=n)
+        n == outdim || throw(DimensionMismatch("Nonlinear compound operator terms have different output sizes."))
+        push!(parts,_NLOperatorPart(base,factors,rows))
+    end
+    return _NLOperatorPlan(parts,outdim,P.pdim)
+end
+
+function _nl_base_matrices!(matrices, bases, k, h, dh, nn, Jac)
+    for (G,(P,op)) in zip(matrices,bases)
         if op isa SurfaceSymGradOp
-            t1, t2 = surface_basis_from_J(Jac, k)
-            build_B!(G, op, P, k, h, dh, nn, t1, t2)
+            t1,t2 = surface_basis_from_J(Jac,k)
+            build_B!(G,op,P,k,h,dh,nn,t1,t2)
         elseif op isa Union{AxialGradOp,TangentialGradOp}
-            t = view(Jac, 1:P.dim, 3k-2)
-            build_B!(G, op, P, k, h, dh, nn, t / norm(t))
+            t = view(Jac,1:P.dim,3k-2)
+            build_B!(G,op,P,k,h,dh,nn,t/norm(t))
         else
-            build_B!(G, op, P, k, h, dh, nn)
+            build_B!(G,op,P,k,h,dh,nn)
         end
-        for factor in term.factors
-            C = _eval_coefficient_at_gp(factor, elem, view(h, :, k))
-            G = C' * G
+    end
+    return nothing
+end
+
+# Local chain and sum buffers are allocated once per worker/element type.
+function _nl_operator_workspace(plan,nn)
+    nd = nn*plan.pdim
+    return (products=[[zeros(n,nd) for n in part.rows] for part in plan.parts],
+            sum=length(plan.parts)>1 ? zeros(plan.outdim,nd) : zeros(0,0))
+end
+
+function _nonlinear_operator_at_gp!(ws,plan,base_matrices,elem,hgp)
+    B = nothing
+    for (i,part) in enumerate(plan.parts)
+        G = base_matrices[part.base]
+        for (j,factor) in enumerate(part.factors)
+            C = _eval_coefficient_at_gp(factor,elem,hgp)
+            dest = ws.products[i][j]
+            if C isa Number
+                dest .= C .* G
+            else
+                mul!(dest,transpose(C),G)
+            end
+            G = dest
         end
-        B = B === nothing ? G : B + G
+        if B === nothing
+            if length(plan.parts)==1
+                return G
+            end
+            copyto!(ws.sum,G)
+            B=ws.sum
+        else
+            B .+= G
+        end
     end
     return B
 end
 
-# A constant response argument is evaluated using the existing coefficient
-# infrastructure, not passed as an LLFEM field to the differentiated function.
 struct _NonlinearFixed{T}
     value::T
 end
-_prepare_nonlinear_arg(a::_NonlinearArgument, P, dom) =
-    _prepare_nonlinear_operator(a.op, P, dom; input=true)
-_prepare_nonlinear_arg(a, P, dom) = _NonlinearFixed(_prepare_coefficient(a, dom))
-
+struct _NLInput
+    plan::_NLOperatorPlan
+    trial::Int
+    range::UnitRange{Int}
+end
 _nonlinear_fixed_at_gp(a, elem, h) = _eval_coefficient_at_gp(a, elem, h)
-_nonlinear_fixed_at_gp(a::AbstractVector, elem, h) =
-    map(v -> _nonlinear_fixed_at_gp(v, elem, h), a)
-
+_nonlinear_fixed_at_gp(a::AbstractVector, elem, h) = map(v -> _nonlinear_fixed_at_gp(v,elem,h),a)
 _nonlinear_components(x::Real) = [x]
 _nonlinear_components(x::AbstractArray{<:Real}) = vec(x)
 _nonlinear_components(x) = throw(ArgumentError("Nonlinear response must return a real scalar, vector or matrix."))
 
-# Pack just the local operator values (typically 1–9 components per input),
-# differentiate the response, and apply the chain rule to the local DOFs.
-function _nonlinear_gp_response(fun, args, P, ue, k, h, dh, nn, Jac, elem)
-    maps = Matrix{Float64}[]
-    z = Float64[]
-    slots = map(args) do arg
-        if arg isa _NonlinearFixed
-            return _NonlinearFixed(_nonlinear_fixed_at_gp(arg.value, elem, view(h, :, k)))
-        end
-        B = _nonlinear_operator_at_gp(arg, P, k, h, dh, nn, Jac, elem)
-        push!(maps, B)
-        start = length(z) + 1
-        append!(z, B * ue)
-        return start:length(z)
-    end
-    decode(x, slot::_NonlinearFixed) = slot.value
-    decode(x, slot::UnitRange) = length(slot) == 1 ? x[first(slot)] : x[slot]
-    evaluate(x) = _nonlinear_components(fun(map(s -> decode(x, s), slots)...))
-    value = evaluate(z)
-    derivative = _nonlinear_jacobian(evaluate, z)
-    return value, derivative * reduce(vcat, maps)
+# A typed callable and its slots are stable throughout a worker's loop, so
+# ForwardDiff can reuse the same tagged configuration and result buffers.
+struct _NLScalarSlot
+    i::Int
 end
+struct _NLVectorSlot
+    range::UnitRange{Int}
+end
+mutable struct _NLFixedSlot
+    value::Any
+end
+_nl_decode(x,s::_NLScalarSlot) = x[s.i]
+_nl_decode(x,s::_NLVectorSlot) = x[s.range]
+_nl_decode(x,s::_NLFixedSlot) = s.value
+struct _NLPointFunction{F,S}
+    fun::F
+    slots::S
+    outdim::Int
+end
+function (f::_NLPointFunction)(x)
+    y = _nonlinear_components(f.fun(map(s -> _nl_decode(x,s),f.slots)...))
+    length(y) == f.outdim ||
+        throw(DimensionMismatch("Nonlinear response and test operator have different output sizes."))
+    return y
+end
+
+_nl_slot(a::_NLInput) = length(a.range)==1 ? _NLScalarSlot(first(a.range)) : _NLVectorSlot(a.range)
+_nl_slot(::_NonlinearFixed) = _NLFixedSlot(nothing)
 
 function _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
     dh = ws.∂h
-    fill!(dh, 0)
+    fill!(dh,0)
     edim == 0 && return dh
     for k in 1:nip
-        J = view(ws.Jac, 1:P.dim, 3k-2:3k-3+edim)
-        transform = edim == P.dim ? inv(J)' : J * inv(J' * J)
+        J = view(ws.Jac,1:P.dim,3k-2:3k-3+edim)
+        transform = edim == P.dim ? inv(J)' : J*inv(J'*J)
         for a in 1:nn
-            dh[:, (k-1)*nn+a] .= transform * view(grad, 3a-2:3a-3+edim, k)
+            mul!(view(dh,:,(k-1)*nn+a),transform,view(grad,3a-2:3a-3+edim,k))
         end
     end
     return dh
 end
 
-function _nonlinear_rule(term, gauss)
+function _nonlinear_rule(term,gauss)
     gauss !== :auto && return gauss
     rules = Any[t.gauss for t in _side_terms(term.test)]
     for arg in term.response.args
         arg isa _NonlinearArgument || continue
-        append!(rules, [t.gauss for t in _side_terms(arg.op)])
+        append!(rules,[t.gauss for t in _side_terms(arg.op)])
     end
-    return all(==(first(rules)), rules) ? first(rules) : :full
+    return all(==(first(rules)),rules) ? first(rules) : :full
 end
 
-"""
-    ∫(term::_NonlinearTerm; Ω=nothing, Γ=nothing, weight=nothing,
-      gauss=:auto, threads=:auto)
+_nl_index(problems,P) = findfirst(q -> q === P, problems)
+function _nl_push_problem!(problems,P)
+    _nl_index(problems,P) === nothing && push!(problems,P)
+    return problems
+end
 
-Assemble the residual and its consistent tangent in one pass through a
-nonlinear weak form, using the existing geometry, coefficient and operator
-conventions. The first implementation supports a single Problem per integral
-and a common quadrature rule for the entire nonlinear expression. `:auto`
-uses a shared per-operator rule if all agree, otherwise full integration.
-Explicit `gauss` overrides this choice. GLL and contact are not supported.
-The return values can be used in the ordinary `solveField(K, f-r)` correction
-step. The caller manages convergence, load increments and boundary conditions.
-"""
-function ∫(term::_NonlinearTerm; Ω=nothing, Γ=nothing, weight=nothing,
-           gauss=:auto, threads=:auto)
-    args = term.response.args
-    firstarg = first(a for a in args if a isa _NonlinearArgument)
-    u = firstarg.field
-    P = u.model
-    for a in args
-        a isa _NonlinearArgument || continue
-        a.field === u || throw(ArgumentError("All nonlinear arguments must use the same nodal solution field."))
+# Use the same node/component CSC addressing as the existing linear path.
+function _nl_scatter!(nzval,K,Ke,connectivity,offset,nn,ps,pu)
+    for b in 1:nn
+        col=(Int(connectivity[offset+b])-1)*pu+1
+        first=K.colptr[col]
+        last=K.colptr[col+1]-1
+        stride=last-first+1
+        for a in 1:nn
+            row=(Int(connectivity[offset+a])-1)*ps+1
+            pos=find_csc_position(K.rowval,first,last,row)
+            for cb in 1:pu, ca in 1:ps
+                nzval[pos+(cb-1)*stride+ca-1] += Ke[(a-1)*ps+ca,(b-1)*pu+cb]
+            end
+        end
     end
-    Base.get_extension(@__MODULE__, :LowLevelFEMForwardDiffExt) === nothing &&
-        error("Nonlinear tangent assembly requires `using ForwardDiff`.")
+    return nothing
+end
+
+# Each nonlinear term may have several test and trial fields, with different
+# component counts but a common reference mesh and integration rule.
+function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
+    tests, groups = _group_side_terms(_side_terms(term.test))
+    trials = Problem[]
+    fields = _NonlinearField[]
+    for arg in term.response.args
+        arg isa _NonlinearArgument || continue
+        P=arg.field.model
+        if _nl_index(trials,P)===nothing
+            push!(trials,P); push!(fields,arg.field)
+        end
+    end
+    P=first(tests)
+    for Q in vcat(tests,trials)
+        Q.name == P.name && Q.dim == P.dim && Q.non == P.non ||
+            throw(ArgumentError("Coupled nonlinear operators must use the same reference mesh and dimension."))
+        if dom === nothing
+            Set(m.phName for m in Q.material) == Set(m.phName for m in P.material) ||
+                throw(ArgumentError("Specify Ω or Γ for nonlinear fields with different material groups."))
+        end
+    end
     gmsh.model.setCurrent(P.name)
-    dom = _domain_spec(; Ω, Γ)
-    dom !== nothing && _check_domain_dim(P, dom)
-    rule = _nonlinear_rule(term, gauss)
+    dom !== nothing && _check_domain_dim(P,dom)
+    rule=_nonlinear_rule(term,gauss)
     rule === :gll && throw(ArgumentError("GLL quadrature is not implemented for nonlinear forms."))
-    workers = resolve_num_threads(threads)
-    K = build_csc_pattern(P, P; domain=dom)
-    coordinates = dense_node_coordinates(P)
-    values = [i == 1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers]
-    residuals = [zeros(ndofs(P)) for _ in 1:workers]
-    domains = dom === nothing ? [DomainSpec(:Ω, mat.phName) for mat in P.material] : [dom]
+    blocks=[_nl_pattern(cache,Q,S,dom) for S in tests,Q in trials]
+    values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
+    residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
+    coordinates=dense_node_coordinates(P)
+    domains=dom===nothing ? [DomainSpec(:Ω,mat.phName) for mat in P.material] : [dom]
 
     for domain in domains
-        _check_domain_dim(P, domain)
-        test = _prepare_nonlinear_operator(term.test, P, domain)
-        inputs = map(a -> _prepare_nonlinear_arg(a, P, domain), args)
-        W = weight === nothing ? nothing : _prepare_coefficient(weight, domain)
-        for (edim, etag) in gmsh.model.getEntitiesForPhysicalName(domain.name)
-            types, tags, connectivity = gmsh.model.mesh.getElements(edim, etag)
+        _check_domain_dim(P,domain)
+        bases=Tuple{Problem,AbstractOp}[]
+        testplans=[_prepare_nonlinear_operator(g,S,domain,bases) for (S,g) in zip(tests,groups)]
+        nout=first(testplans).outdim
+        all(t -> t.outdim==nout,testplans) ||
+            throw(DimensionMismatch("Nonlinear test groups must have the same output size."))
+        ninput=0
+        inputs=map(term.response.args) do arg
+            if arg isa _NonlinearArgument
+                Q=arg.field.model
+                plan=_prepare_nonlinear_operator(_side_terms(arg.op),Q,domain,bases;input=true)
+                range=ninput+1:ninput+plan.outdim
+                ninput+=plan.outdim
+                return _NLInput(plan,_nl_index(trials,Q),range)
+            else
+                return _NonlinearFixed(_prepare_coefficient(arg,domain))
+            end
+        end
+        W=weight===nothing ? nothing : _prepare_coefficient(weight,domain)
+        for (edim,etag) in gmsh.model.getEntitiesForPhysicalName(domain.name)
+            types,tags,connectivity=gmsh.model.mesh.getElements(edim,etag)
             for i in eachindex(types)
-                et = types[i]
-                _, _, order, nn_raw, _, _ = gmsh.model.mesh.getElementProperties(et)
-                nn = Int(nn_raw)
-                points, weights = gmsh.model.mesh.getIntegrationPoints(et, _weakform_integration_rule(et, order, rule))
-                nip = length(weights)
-                _, basis, _ = gmsh.model.mesh.getBasisFunctions(et, points, "Lagrange")
-                _, gradbasis, _ = gmsh.model.mesh.getBasisFunctions(et, points, "GradLagrange")
-                h = reshape(basis, :, nip)
-                grad = reshape(gradbasis, :, nip)
-                nd = nn * P.pdim
+                et=types[i]
+                _,_,order,nn_raw,_,_=gmsh.model.mesh.getElementProperties(et)
+                nn=Int(nn_raw)
+                points,weights=gmsh.model.mesh.getIntegrationPoints(et,_weakform_integration_rule(et,order,rule))
+                nip=length(weights)
+                _,basis,_=gmsh.model.mesh.getBasisFunctions(et,points,"Lagrange")
+                _,gradbasis,_=gmsh.model.mesh.getBasisFunctions(et,points,"GradLagrange")
+                h=reshape(basis,:,nip)
+                grad=reshape(gradbasis,:,nip)
                 _run_workers(workers) do worker
-                    ws = OperatorWorkspace(P.dim, nn, nip, 1, 1, nd, nd)
-                    re = zeros(nd)
-                    Ke = ws.Ke
-                    for e in _worker_range(length(tags[i]), workers, worker)
-                        elem = tags[i][e]
-                        offset = (e-1)*nn
-                        dofs = [P.pdim*(Int(connectivity[i][offset+a])-1)+c
-                                for c in 1:P.pdim, a in 1:nn] |> vec
-                        ue = view(u.a, dofs, 1)
-                        if edim == 0
-                            fill!(ws.Jac, 0)
-                            fill!(ws.jacDet, 1)
+                    ws=OperatorWorkspace(P.dim,nn,nip,1,1,1,1)
+                    base_matrices=[zeros(op_outdim(op,Q),nn*Q.pdim) for (Q,op) in bases]
+                    tw=[_nl_operator_workspace(t,nn) for t in testplans]
+                    iw=map(a -> a isa _NLInput ? _nl_operator_workspace(a.plan,nn) : nothing,inputs)
+                    tmp=map(a -> a isa _NLInput ? zeros(nout,nn*a.plan.pdim) : nothing, inputs)
+                    input_matrices=Vector{Union{Nothing,Matrix{Float64}}}(nothing,length(inputs))
+                    test_matrices=Vector{Matrix{Float64}}(undef,length(tests))
+                    re=[zeros(nn*S.pdim) for S in tests]
+                    Ke=[zeros(nn*S.pdim,nn*Q.pdim) for S in tests,Q in trials]
+                    ue=[zeros(nn*Q.pdim) for Q in trials]
+                    z=zeros(ninput)
+                    slots=map(_nl_slot,inputs)
+                    pointfun=_NLPointFunction(term.response.fun,slots,nout)
+                    ad=nothing
+                    for e in _worker_range(length(tags[i]),workers,worker)
+                        elem=tags[i][e]
+                        offset=(e-1)*nn
+                        for (j,Q) in enumerate(trials), a in 1:nn, c in 1:Q.pdim
+                            ue[j][(a-1)*Q.pdim+c]=fields[j].a[(Int(connectivity[i][offset+a])-1)*Q.pdim+c,1]
+                        end
+                        if edim==0
+                            fill!(ws.Jac,0); fill!(ws.jacDet,1)
                         else
-                            compute_element_geometry!(ws, coordinates, connectivity[i], offset,
-                                nn, nip, P.dim, edim, grad)
+                            compute_element_geometry!(ws,coordinates,connectivity[i],offset,
+                                nn,nip,P.dim,edim,grad)
                         end
-                        dh = _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
-                        fill!(re, 0)
-                        fill!(Ke, 0)
+                        dh=_nonlinear_gradients!(ws,P,edim,nn,nip,grad)
+                        foreach(v -> fill!(v,0),re)
+                        foreach(v -> fill!(v,0),Ke)
                         for k in 1:nip
-                            B = _nonlinear_operator_at_gp(test, P, k, h, dh, nn, ws.Jac, elem)
-                            s, dsdu = _nonlinear_gp_response(term.response.fun, inputs,
-                                P, ue, k, h, dh, nn, ws.Jac, elem)
-                            length(s) == size(B, 1) ||
-                                throw(DimensionMismatch("Nonlinear response and test operator have different output sizes."))
-                            wcoef = W === nothing ? 1.0 : _eval_coefficient_at_gp(W, elem, view(h, :, k))
+                            hgp=view(h,:,k)
+                            _nl_base_matrices!(base_matrices,bases,k,h,dh,nn,ws.Jac)
+                            for j in eachindex(testplans)
+                                test_matrices[j]=_nonlinear_operator_at_gp!(tw[j],testplans[j],base_matrices,elem,hgp)
+                            end
+                            for j in eachindex(inputs)
+                                arg=inputs[j]
+                                if arg isa _NLInput
+                                    B=_nonlinear_operator_at_gp!(iw[j],arg.plan,base_matrices,elem,hgp)
+                                    input_matrices[j]=B
+                                    mul!(view(z,arg.range),B,ue[arg.trial])
+                                else
+                                    slots[j].value=_nonlinear_fixed_at_gp(arg.value,elem,hgp)
+                                end
+                            end
+                            if ad===nothing
+                                ad=_nonlinear_ad_workspace(pointfun,z)
+                            end
+                            s,derivative=_nonlinear_value_jacobian!(ad,pointfun,z)
+                            wcoef=W===nothing ? 1.0 : _eval_coefficient_at_gp(W,elem,hgp)
                             wcoef isa Number || throw(ArgumentError("Nonlinear weight must be scalar."))
-                            w = ws.jacDet[k] * weights[k] * wcoef
-                            re .+= (B' * s) * w
-                            Ke .+= (B' * dsdu) * w
+                            w=ws.jacDet[k]*weights[k]*wcoef
+                            for j in eachindex(inputs)
+                                arg=inputs[j]
+                                arg isa _NLInput || continue
+                                mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
+                            end
+                            for a in eachindex(tests)
+                                Btest=test_matrices[a]
+                                mul!(re[a],transpose(Btest),s,w,1.0)
+                                for j in eachindex(inputs)
+                                    arg=inputs[j]
+                                    arg isa _NLInput || continue
+                                    mul!(Ke[a,arg.trial],transpose(Btest),tmp[j],w,1.0)
+                                end
+                            end
                         end
-                        for (a, row) in enumerate(dofs)
-                            residuals[worker][row] += re[a]
+                        for (a,S) in enumerate(tests), n in 1:nn, c in 1:S.pdim
+                            row=(Int(connectivity[i][offset+n])-1)*S.pdim+c
+                            residuals[a][worker][row]+=re[a][(n-1)*S.pdim+c]
                         end
-                        for (b, col) in enumerate(dofs), (a, row) in enumerate(dofs)
-                            p = find_csc_position(K.rowval, K.colptr[col], K.colptr[col+1]-1, row)
-                            values[worker][p] += Ke[a,b]
+                        for (a,S) in enumerate(tests),(b,Q) in enumerate(trials)
+                            _nl_scatter!(values[a,b][worker],blocks[a,b],Ke[a,b],
+                                connectivity[i],offset,nn,S.pdim,Q.pdim)
                         end
                     end
                 end
             end
         end
     end
-    reduce_csc_buffers!(K.nzval, values, workers)
-    r = reduce(+, residuals)
-    dropzeros!(K)
-    return typeof(u)([], reshape(r, :, 1), [0], [], 1, u.type, P), SystemMatrix(K, P)
+    for j in eachindex(blocks)
+        reduce_csc_buffers!(blocks[j].nzval,values[j],workers)
+        dropzeros!(blocks[j])
+    end
+    return tests,trials,[reduce(+,r) for r in residuals],blocks
 end
+
+# The states of different fields are independent; repeating an argument for
+# the same Problem must refer to the identical current solution.
+function _nl_register_state!(states,order,u)
+    u isa _NonlinearField || throw(ArgumentError("at must contain nodal solution fields."))
+    isNodal(u) && u.nsteps==1 && size(u.a)==(ndofs(u.model),1) ||
+        throw(ArgumentError("Nonlinear states must be single-step nodal fields."))
+    P=u.model
+    haskey(states,P) && states[P] !== u &&
+        throw(ArgumentError("All nonlinear arguments for one Problem must use the same nodal solution field."))
+    states[P]=u
+    _nl_push_problem!(order,P)
+end
+_nl_add_residual!(rs,P,v) = (get!(()->zeros(ndofs(P)),rs,P) .+= v)
+function _nl_add_block!(ks,Ps,Pu,K)
+    key=(Ps,Pu)
+    ks[key]=haskey(ks,key) ? ks[key]+K : K
+end
+function _nl_field(P,r,states)
+    if haskey(states,P)
+        u=states[P]
+        return typeof(u)([],reshape(r,:,1),[0],[],1,u.type,P)
+    end
+    FT = P.pdim == 1 ? ScalarField : P.pdim in (2,3) ? VectorField : TensorField
+    kind = P.pdim == 1 ? :scalar : P.pdim == 2 ? :v2D : P.pdim == 3 ? :v3D : :tensor
+    return FT([],reshape(r,:,1),[0],[],1,kind,P)
+end
+
+function _nl_state(states,P)
+    haskey(states,P) || throw(ArgumentError("Missing current field for a linear trial operator; supply it through at=(u,p,...) or a Nonlinear argument."))
+    return vec(states[P].a)
+end
+
+# A linear term is a known residual contribution. A bilinear term contributes
+# the action of its assembled block on the current state as well as that block.
+function _nl_add_linear!(rs,ks,order,states,A)
+    if A isa SystemMatrix
+        if A.problems===nothing
+            Ps,Pu=A.test_model,A.model
+            _nl_push_problem!(order,Ps)
+            _nl_add_residual!(rs,Ps,A.A*_nl_state(states,Pu))
+            _nl_add_block!(ks,Ps,Pu,A.A)
+        else
+            for (i,Ps) in enumerate(A.problems)
+                _nl_push_problem!(order,Ps)
+                rows=A.offsets[i]+1:A.offsets[i]+ndofs(Ps)
+                for (j,Pu) in enumerate(A.problems)
+                    cols=A.offsets[j]+1:A.offsets[j]+ndofs(Pu)
+                    B=A.A[rows,cols]
+                    _nl_add_residual!(rs,Ps,B*_nl_state(states,Pu))
+                    _nl_add_block!(ks,Ps,Pu,B)
+                end
+            end
+        end
+    elseif A isa _NonlinearField
+        _nl_push_problem!(order,A.model)
+        _nl_add_residual!(rs,A.model,vec(A.a))
+    elseif A isa SystemVector
+        if A.problems===nothing
+            _nl_push_problem!(order,A.model)
+            _nl_add_residual!(rs,A.model,vec(A.a))
+        else
+            for (i,P) in enumerate(A.problems)
+                _nl_push_problem!(order,P)
+                _nl_add_residual!(rs,P,view(A.a,A.offsets[i]+1:A.offsets[i]+ndofs(P),1))
+            end
+        end
+    else
+        throw(ArgumentError("Unsupported linear contribution in nonlinear weak form: $(typeof(A))."))
+    end
+end
+
+"""
+    ∫(expr::_NonlinearExpr; Ω=nothing, Γ=nothing, weight=nothing,
+      gauss=:auto, threads=:auto, at=nothing, cache=nothing)
+
+Assemble the residual and consistent tangent of a nonlinear weak form.
+A single field returns a nodal field and a `SystemMatrix`; coupled fields
+return a `SystemVector` and block `SystemMatrix`, in first test-field order
+followed by any trial-only fields. Several current fields on a common mesh
+can be arguments of a response. Repeated arguments for a Problem must refer
+to the same solution. Add/subtract nonlinear, bilinear and linear terms:
+bilinear terms contribute `K*u` to the residual and `K` to the tangent,
+linear terms contribute only the signed load. Supply `at=(u,p,...)` if a
+linear trial field is absent from the nonlinear response arguments.
+
+Each nonlinear term uses one common quadrature rule for its operators.
+`:auto` uses their shared rule when all agree, otherwise full integration.
+Explicit `gauss` overrides this choice. GLL and ContactGap linearization
+are not supported. An optional `NonlinearAssemblyCache()` reuses CSC
+patterns between iterations; discard or empty it after remeshing.
+
+The caller manages convergence, load increments and boundary conditions;
+use the ordinary `solveField(K, f-r)` for the Newton correction.
+"""
+function ∫(expr::_NonlinearExpr; Ω=nothing,Γ=nothing,weight=nothing,
+           gauss=:auto,threads=:auto,at=nothing,
+           cache::Union{Nothing,NonlinearAssemblyCache}=nothing)
+    Base.get_extension(@__MODULE__,:LowLevelFEMForwardDiffExt)===nothing &&
+        error("Nonlinear tangent assembly requires `using ForwardDiff`.")
+    entries=_nonlinear_terms!(Tuple{Any,Any}[],expr,weight)
+    states=IdDict{Problem,_NonlinearField}()
+    stateorder=Problem[]
+    for (term,_) in entries
+        term isa _NonlinearTerm || continue
+        for arg in term.response.args
+            arg isa _NonlinearArgument && _nl_register_state!(states,stateorder,arg.field)
+        end
+    end
+    if at!==nothing
+        for u in (at isa _NonlinearField ? (at,) : at)
+            _nl_register_state!(states,stateorder,u)
+        end
+    end
+    dom=_domain_spec(;Ω,Γ)
+    workers=resolve_num_threads(threads)
+    rs=IdDict{Problem,Vector{Float64}}()
+    ks=Dict{Tuple{Problem,Problem},SparseMatrixCSC{Float64,Int}}()
+    order=Problem[]
+    for (term,w) in entries
+        if term isa _NonlinearTerm
+            tests,trials,residual,blocks=_assemble_nonlinear_term(term,dom,w,gauss,workers,cache)
+            for (i,Ps) in enumerate(tests)
+                _nl_push_problem!(order,Ps)
+                _nl_add_residual!(rs,Ps,residual[i])
+                for (j,Pu) in enumerate(trials)
+                    _nl_add_block!(ks,Ps,Pu,blocks[i,j])
+                end
+            end
+        else
+            A=∫(term;Ω,Γ,weight=w,gauss,threads)
+            _nl_add_linear!(rs,ks,order,states,A)
+        end
+    end
+    for P in stateorder
+        _nl_push_problem!(order,P)
+    end
+    firstP=first(order)
+    all(P -> P.name == firstP.name && P.dim == firstP.dim && P.non == firstP.non,order) ||
+        throw(ArgumentError("Coupled nonlinear forms must use a common reference mesh and dimension."))
+    residual=[_nl_field(P,get!(()->zeros(ndofs(P)),rs,P),states) for P in order]
+    blocks=[SystemMatrix(get(()->spzeros(ndofs(Ps),ndofs(Pu)),ks,(Ps,Pu)),Pu,Ps)
+            for Ps in order,Pu in order]
+    return length(order)==1 ? (only(residual),only(blocks)) :
+                               (SystemVector(residual),SystemMatrix(blocks))
+end
+
+# The usual Newton syntax f-r also applies to a multifield right-hand side.
+function _nl_check_vectors(a::SystemVector,b::SystemVector)
+    a.model === b.model && a.offsets == b.offsets && size(a.a)==size(b.a) &&
+        ((a.problems===nothing && b.problems===nothing) ||
+         (a.problems!==nothing && b.problems!==nothing &&
+          length(a.problems)==length(b.problems) &&
+          all(i -> a.problems[i]===b.problems[i],eachindex(a.problems)))) ||
+        throw(ArgumentError("SystemVector field ordering or dimensions differ."))
+end
+function +(a::SystemVector,b::SystemVector)
+    _nl_check_vectors(a,b)
+    return SystemVector(a.a+b.a,a.model,a.problems,a.offsets)
+end
+function -(a::SystemVector,b::SystemVector)
+    _nl_check_vectors(a,b)
+    return SystemVector(a.a-b.a,a.model,a.problems,a.offsets)
+end
+-(a::SystemVector) = SystemVector(-a.a,a.model,a.problems,a.offsets)
+*(c::Real,a::SystemVector) = SystemVector(c*a.a,a.model,a.problems,a.offsets)
+*(a::SystemVector,c::Real) = c*a
