@@ -31,8 +31,23 @@ with field entries are evaluated at every integration point. Products retain
 their left-to-right order across variable factors, including when their
 magnitudes differ greatly. No change to the weak-form expression is required.
 
-Direct CSC assembly is the default. Reuse a compatible structural pattern when
-the mesh, integration domain and trial/test spaces are unchanged:
+Direct CSC assembly is the default. For repeated linear and nonlinear
+weak-form assembly on the same mesh, create a shared cache once:
+
+```julia
+c1 = AssemblyCache()
+K = ∫(Grad(P) ⋅ Grad(P); Ω="body", cache=c1)
+K2 = ∫(Grad(P) ⋅ k ⋅ Grad(P); Ω="body", cache=c1)
+```
+
+Pass `cache=c1` explicitly to each integration that should reuse structural
+patterns. The default `cache=nothing` disables the cross-call cache. Entries
+are built lazily for each field pair and domain; numerical values are
+always assembled anew, and returned matrices remain independent. Clear the
+cache after remeshing or topology changes. This works for ordinary linear
+and nonlinear CSC weak forms, including compound and multifield forms.
+
+The lower-level manual option is still available:
 
 ```julia
 pattern = build_csc_pattern(P, P; Ω="body")
@@ -40,9 +55,10 @@ fill!(pattern.nzval, 0.0)
 K = ∫(Grad(P) ⋅ Grad(P); Ω="body", csc_matrix=pattern)
 ```
 
-Assembly adds to the supplied values. Reset before an independent assembly,
-copy results that must survive reuse, and never remove structural zeros with
-`dropzeros!`. Parallel CSC assembly uses private value buffers per worker,
+Unlike `cache=c1`, `csc_matrix` adds to the supplied values. Reset before an
+independent assembly, copy results that must survive reuse, and never
+remove structural zeros with `dropzeros!`. Do not combine the two keywords.
+Parallel CSC assembly uses private value buffers per worker,
 so worker count also affects memory use. `element_chunk_size` controls work
 partitioning on supported CSC bilinear/compound paths. `assembly=:ijv` retains
 the triplet route for comparison; keyword support varies by expression method.

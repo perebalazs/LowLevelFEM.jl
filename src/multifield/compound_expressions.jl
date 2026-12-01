@@ -135,6 +135,7 @@ function ∫(wt::WeightedTerm;
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
+    cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto)
 
     weight === nothing || error("Weight specified both as `* weight` and keyword `weight=...`.")
@@ -153,7 +154,8 @@ function ∫(wt::WeightedTerm;
             Γ=Γ,
             weight=wt.weight,
             gauss=gauss,
-            threads=threads
+            threads=threads,
+            cache=cache
         )
     end
 
@@ -166,6 +168,7 @@ function ∫(wt::WeightedTerm;
         threads=threads,
         assembly=assembly,
         csc_matrix=csc_matrix,
+        cache=cache,
         element_chunk_size=element_chunk_size
     )
 end
@@ -461,6 +464,7 @@ function _assemble_compound_block(
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
+    cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto
 )
     isempty(left_terms) && error("Cannot assemble an empty compound test block.")
@@ -470,11 +474,18 @@ function _assemble_compound_block(
     Pu = first_bt.b.P
     Ps = first_bt.a.P
 
+    if cache !== nothing
+        for term in (left_terms...,right_terms...)
+            op,_ = _op_and_mats(term.chain)
+            _check_cache_operators(cache,op.op)
+        end
+    end
+
     if assembly === :csc
         num_threads = resolve_num_threads(threads)
 
         if csc_matrix === nothing
-            Kcsc = build_csc_pattern(Pu, Ps; domain=dom)
+            Kcsc = _assembly_pattern(cache, Pu, Ps, dom)
         else
             csc_matrix isa SparseMatrixCSC{Float64,Int} || error(
                 "csc_matrix must be SparseMatrixCSC{Float64,Int}; " *
@@ -610,7 +621,7 @@ end
 """
     ∫(expr::CompoundBilinear; Ω=nothing, Γ=nothing, weight=nothing,
       gauss=:auto, threads=:auto, assembly=:csc,
-      csc_matrix=nothing, element_chunk_size=:auto)
+      csc_matrix=nothing, cache=nothing, element_chunk_size=:auto)
 
 Expand and assemble a compound bilinear operator expression.
 
@@ -621,6 +632,11 @@ to one `Problem`, the original compound assembly path is used. For
 `assembly=:csc`, one structural pattern is built for the block and reused for
 all expanded left/right term pairs, together with the final `nzval` array,
 worker-local value buffers, and dense node-coordinate array.
+
+An `AssemblyCache()` supplied via `cache=c1` reuses structural patterns for
+every compatible block, including multifield blocks, without modifying
+previous numerical results. The legacy `csc_matrix` keyword remains
+separate and cannot be combined with `cache`.
 
 A supplied `csc_matrix` is supported for this single-block case. Its complete
 structural pattern is preserved; reset `csc_matrix.nzval` before a new
@@ -668,6 +684,7 @@ function ∫(expr::CompoundBilinear;
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
+    cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto)
 
     gauss === :gll && error(
@@ -683,6 +700,8 @@ function ∫(expr::CompoundBilinear;
     assembly === :ijv && csc_matrix !== nothing && error(
         "csc_matrix is only valid with assembly=:csc."
     )
+
+    _check_assembly_cache(cache,assembly,csc_matrix)
 
     left_terms = _side_terms(expr.left)
     right_terms = _side_terms(expr.right)
@@ -710,6 +729,7 @@ function ∫(expr::CompoundBilinear;
             threads = threads,
             assembly = assembly,
             csc_matrix = csc_matrix,
+            cache = cache,
             element_chunk_size = element_chunk_size
         )
     end
@@ -752,6 +772,7 @@ function ∫(expr::CompoundBilinear;
                 threads = threads,
                 assembly = assembly,
                 csc_matrix = nothing,
+                cache = cache,
                 element_chunk_size = element_chunk_size
             )
         end

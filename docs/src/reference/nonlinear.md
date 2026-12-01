@@ -13,11 +13,12 @@ are documented separately.
 
 ```@docs
 Nonlinear
-NonlinearAssemblyCache
 ```
 
 See the [nonlinear DSL tutorial](../tutorials/nonlinear-large-deformation.md)
-for a complete Newton iteration using the existing linear solver.
+for a complete Newton iteration using the existing linear solver. The shared
+[`AssemblyCache`](@ref) supports both
+linear and nonlinear forms; `NonlinearAssemblyCache()` remains an alias.
 
 ## Legacy Kinematics and Constitutive Terms
 

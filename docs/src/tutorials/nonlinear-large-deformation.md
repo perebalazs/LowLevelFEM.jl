@@ -78,11 +78,11 @@ as pointwise `Nonlinear` functions. For a finite bulk modulus `κ`:
 
 ```julia
 G = Grad(U)
-cache = NonlinearAssemblyCache()
+c1 = AssemblyCache()
 
 r, K = ∫(G' ⋅ P(G(u), Q(p)) +
          Q ⋅ c(G(u)) -
-         Q ⋅ (1/κ) ⋅ Q; Ω="body", cache)
+         Q ⋅ (1/κ) ⋅ Q; Ω="body", cache=c1)
 ```
 
 The result contains the complete block tangent, including the off-diagonal
@@ -107,10 +107,12 @@ the admissible test space, not in the unprojected nodal residual. For
 homogeneous corrections, `LowLevelFEM.prepare_multifield_system(K, R,
 support).B` is the projected free residual in the solver's coordinates.
 
-The optional `NonlinearAssemblyCache` reuses the structural CSC patterns
-between integrations. It does not cache material values or the current
+The optional `AssemblyCache` reuses the structural CSC patterns between
+linear and nonlinear integrations. Pass `cache=c1` explicitly to reuse the
+same object; omitting the keyword means `cache=nothing`. The previous
+`NonlinearAssemblyCache()` name is an alias. It does not cache material values or the current
 solution; every residual and tangent is recomputed. Returned matrices remain
-independent. Clear the cache with `empty!(cache)` after remeshing or changing
+independent. Clear the cache with `empty!(c1)` after remeshing or changing
 the integration topology. Each worker also reuses its local operator
 matrices, product buffers and ForwardDiff configuration during assembly.
 

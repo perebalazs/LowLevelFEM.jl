@@ -165,19 +165,19 @@ u = solveField(K, f, support=[bc])
 Bilinear forms are assembled directly into CSC sparse matrices by default. This
 reduces temporary memory use and allows substantially larger problems than
 triplet-based assembly. For repeated assembly on the same mesh and field pair,
-the sparsity pattern can be built once and reused:
+an explicit shared cache can reuse the sparsity pattern:
 
 ```julia
-Kpattern = build_csc_pattern(Pu, Pu; Ω="body")
+c1 = AssemblyCache()
 
-fill!(Kpattern.nzval, 0.0)
-K = ∫(SymGrad(Pu) ⋅ C ⋅ SymGrad(Pu);
-      Ω="body", csc_matrix=Kpattern)
+K = ∫(SymGrad(Pu) ⋅ C ⋅ SymGrad(Pu); Ω="body", cache=c1)
 ```
 
-The pattern must retain its structural zeros; do not call `dropzeros!` on it.
-Before an independent reuse, reset its numerical values with `fill!` as shown
-above. The previous triplet route remains available with `assembly=:ijv`.
+Pass the same `cache=c1` to later linear or nonlinear integrations. Values
+are always assembled anew; no manual reset is necessary. Omitting the
+keyword means `cache=nothing`. Clear the cache after remeshing.
+The lower-level `csc_matrix` and triplet `assembly=:ijv` options remain
+available separately.
 
 The three examples above solve the same class of problem at different levels of
 abstraction:

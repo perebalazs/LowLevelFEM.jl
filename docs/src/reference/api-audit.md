@@ -113,6 +113,8 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `applyElasticSupport!` | [Reference](linear.md) |
 | `applyHeatConvection!` | [Reference](heat.md) |
 | `beltramiMichellMatrix` | [Reference](poisson.md) |
+| `AssemblyCache` | [Reference](multifield.md) |
+| `NonlinearAssemblyCache` | Alias of `AssemblyCache` |
 | `build_csc_pattern` | [Reference](multifield.md) |
 | `collapseMPC` | [Reference](multifield.md) |
 | `consistentToLumped` | [Reference](multifield.md) |

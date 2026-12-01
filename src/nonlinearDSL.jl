@@ -1,6 +1,6 @@
 # Nonlinear weak forms. Only the local response is differentiated; the
 # existing field, coefficient and sparse assembly storage stays Float64.
-export Nonlinear, NonlinearAssemblyCache
+export Nonlinear
 
 """
     Nonlinear(f)
@@ -125,35 +125,6 @@ function _nonlinear_terms!(entries, expr, weight)
         push!(entries, (expr,weight))
     end
     return entries
-end
-
-# Reusing a cache is opt-in. The structural pattern is copied for each
-# return value, so dropping zeros or modifying a returned matrix cannot
-# corrupt a later assembly.
-"""
-    NonlinearAssemblyCache()
-
-Optional cache of structural CSC patterns for repeated nonlinear integrations
-on the same mesh and physical groups. Pass `cache=cache` to `∫`. Numerical
-values, coefficients, solution fields and Gauss-point data are never cached
-between integrations. Returned matrices remain independent. Call
-`empty!(cache)` after remeshing or changing the integration topology.
-"""
-struct NonlinearAssemblyCache
-    patterns::Vector{Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}}
-end
-NonlinearAssemblyCache() = NonlinearAssemblyCache(Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}[])
-Base.empty!(c::NonlinearAssemblyCache) = (empty!(c.patterns); c)
-_nl_same_domain(a,b) = a === b || (a !== nothing && b !== nothing && a.kind == b.kind && a.name == b.name)
-_nl_pattern(::Nothing, Pu, Ps, dom) = build_csc_pattern(Pu,Ps;domain=dom)
-function _nl_pattern(cache::NonlinearAssemblyCache, Pu, Ps, dom)
-    i = findfirst(e -> e[1] === Pu && e[2] === Ps && _nl_same_domain(e[3],dom), cache.patterns)
-    if i === nothing
-        K = build_csc_pattern(Pu,Ps;domain=dom)
-        push!(cache.patterns,(Pu,Ps,dom,K))
-        return copy(K)
-    end
-    return copy(cache.patterns[i][4])
 end
 
 # Keep the optional dependency out of the core package.
@@ -372,7 +343,7 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
     dom !== nothing && _check_domain_dim(P,dom)
     rule=_nonlinear_rule(term,gauss)
     rule === :gll && throw(ArgumentError("GLL quadrature is not implemented for nonlinear forms."))
-    blocks=[_nl_pattern(cache,Q,S,dom) for S in tests,Q in trials]
+    blocks=[_assembly_pattern(cache,Q,S,dom) for S in tests,Q in trials]
     values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
     residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
     coordinates=dense_node_coordinates(P)
@@ -586,15 +557,17 @@ linear trial field is absent from the nonlinear response arguments.
 Each nonlinear term uses one common quadrature rule for its operators.
 `:auto` uses their shared rule when all agree, otherwise full integration.
 Explicit `gauss` overrides this choice. GLL and ContactGap linearization
-are not supported. An optional `NonlinearAssemblyCache()` reuses CSC
-patterns between iterations; discard or empty it after remeshing.
+are not supported. An optional `AssemblyCache()` (also named `NonlinearAssemblyCache()`)
+reuses CSC patterns between linear and nonlinear integrations. Pass the
+same object explicitly with `cache=c1`; omit it to disable reuse. Discard
+or empty it after remeshing.
 
 The caller manages convergence, load increments and boundary conditions;
 use the ordinary `solveField(K, f-r)` for the Newton correction.
 """
 function ∫(expr::_NonlinearExpr; Ω=nothing,Γ=nothing,weight=nothing,
            gauss=:auto,threads=:auto,at=nothing,
-           cache::Union{Nothing,NonlinearAssemblyCache}=nothing)
+           cache::Union{Nothing,AssemblyCache}=nothing)
     Base.get_extension(@__MODULE__,:LowLevelFEMForwardDiffExt)===nothing &&
         error("Nonlinear tangent assembly requires `using ForwardDiff`.")
     entries=_nonlinear_terms!(Tuple{Any,Any}[],expr,weight)
@@ -627,7 +600,7 @@ function ∫(expr::_NonlinearExpr; Ω=nothing,Γ=nothing,weight=nothing,
                 end
             end
         else
-            A=∫(term;Ω,Γ,weight=w,gauss,threads)
+            A=∫(term;Ω,Γ,weight=w,gauss,threads,cache=cache)
             _nl_add_linear!(rs,ks,order,states,A)
         end
     end
