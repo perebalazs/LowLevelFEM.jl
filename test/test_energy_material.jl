@@ -71,3 +71,27 @@
         end
     end
 end
+
+@testset "Legacy finite-strain assembly with Gmsh element sizes" begin
+    with_test_gmsh() do
+        for order in (1, 2)
+            structured_box_mesh(n=1, order=order)
+            mat = Material("body"; E=200.0, ν=0.3)
+            U = Field([mat]; type=:VectorField, dim=3, fieldName=:u, rhsName=:f)
+            identity_tensor = Matrix{Float64}(I,3,3)
+            F = tensorField(U,"body",identity_tensor)
+            stress = tensorField(U,"body",identity_tensor)
+            material = materialTangentMatrix(U; F, C=D(:Solid,mat))
+            geometric = initialStressMatrix(U; S=stress)
+            force = internalForceVector(U; P=stress)
+            Fface = nodesToElements(F; onPhysicalGroup="right")
+            follower = externalTangentFollower(U,[load("right"; fy=1.0)]; F=Fface)
+            for K in (material,geometric,follower)
+                @test size(K.A)==(ndofs(U),ndofs(U))
+                @test all(isfinite,nonzeros(K.A))
+            end
+            @test all(isfinite,force.a)
+            @test norm(force.a)>0
+        end
+    end
+end
