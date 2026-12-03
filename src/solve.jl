@@ -1754,7 +1754,7 @@ function reconstruct_multifield_solution(
     x_local = prepared.T * xr
     x = prepared.Q === nothing ? x_local : prepared.Q * x_local
 
-    results = Vector{Any}(undef, length(prepared.problems))
+    results = Vector{Union{ScalarField,VectorField,TensorField}}(undef, length(prepared.problems))
     t = collect(0.0:(nsteps - 1))
 
     for (i, P) in enumerate(prepared.problems)

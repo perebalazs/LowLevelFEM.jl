@@ -3,6 +3,11 @@ struct DomainSpec
     name::String
 end
 
+# Coefficient preparation produces scalar constants or element-local values.
+# Keeping this union small lets Gauss-point evaluation specialize each branch.
+const _PreparedCoefficientEntry = Union{Float64,Dict{Int,Matrix{Float64}}}
+const _PreparedCoefficientMatrix = Matrix{_PreparedCoefficientEntry}
+
 Base.show(io::IO, d::DomainSpec) =
     print(io, "$(d.kind)=\"$(d.name)\"")
 
@@ -73,7 +78,7 @@ Returns one of:
 
 Float64
 Dict(elem => nodal array)
-Matrix{Any} with entries Float64 or Dict(elem => nodal array)
+Matrix with entries Float64 or Dict(elem => nodal array)
 """
 function _prepare_coefficient(C, domain)
 
@@ -96,7 +101,7 @@ function _prepare_coefficient(C, domain)
             return Float64.(C)
         end
 
-        W = Matrix{Any}(undef, size(C)...)
+        W = _PreparedCoefficientMatrix(undef, size(C)...)
 
         for I in CartesianIndices(C)
 
@@ -226,7 +231,7 @@ Evaluate prepared coefficient at Gauss point.
 Supports:
 Float64
 Dict(elem => nodal array)
-Matrix{Any} with entries Float64 or Dict(elem => nodal array)
+Matrix with entries Float64 or Dict(elem => nodal array)
 """
 function _eval_coefficient_at_gp(Cprep, elem, hgp)
 
@@ -618,10 +623,10 @@ function _eval_coefficient_chain_at_gp(Cprep::AbstractVector, elem, hgp)
     return Cgp
 end
 
-const PreparedChainFactor = Union{Float64,Matrix{Float64},Matrix{Any},Dict{Int,Matrix{Float64}}}
+const PreparedChainFactor = Union{Float64,Matrix{Float64},_PreparedCoefficientMatrix,Matrix{Any},Dict{Int,Matrix{Float64}}}
 
 # Prepared bilinear chains follow the same AbstractVector dispatch as raw chains.
-struct CoefficientChainPlan <: AbstractVector{Any}
+struct CoefficientChainPlan <: AbstractVector{PreparedChainFactor}
     factors::Vector{PreparedChainFactor}
 end
 Base.size(p::CoefficientChainPlan) = size(p.factors)
@@ -637,6 +642,8 @@ end
 _is_constant_chain_factor(x) = x isa Number || (x isa AbstractMatrix && eltype(x) <: Number)
 _normalize_chain_factor(x::AbstractMatrix{<:Number}) = Matrix{Float64}(x)
 _normalize_chain_factor(x) = x
+_is_variable_coefficient_matrix(x::AbstractMatrix) = !(eltype(x) <: Number)
+_is_variable_coefficient_matrix(x) = false
 
 function _prepare_coefficient_chain(mats::AbstractVector)
     # Keep the old path for nonfinite literal data, including its propagation
@@ -672,7 +679,7 @@ function CoefficientChainWorkspace(plan::CoefficientChainPlan)
     products = Matrix{Float64}[]
     rows, cols = 0, 0
     for factor in plan.factors
-        push!(evaluated, factor isa Matrix{Any} ? zeros(size(factor)) : zeros(0,0))
+        push!(evaluated, _is_variable_coefficient_matrix(factor) ? zeros(size(factor)) : zeros(0,0))
         if factor isa AbstractMatrix
             if rows == 0
                 rows, cols = size(factor)
@@ -700,7 +707,7 @@ function _eval_coefficient_chain_at_gp!(ws, plan::CoefficientChainPlan, elem, hg
     @inbounds for i in eachindex(plan.factors)
         factor = plan.factors[i]
         if factor isa AbstractMatrix
-            value = factor isa Matrix{Any} ?
+            value = _is_variable_coefficient_matrix(factor) ?
                 _eval_coefficient_at_gp!(scratch.evaluated[i], factor, elem, hgp) : factor
             out = scratch.products[i]
             if product === nothing

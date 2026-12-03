@@ -1,0 +1,50 @@
+FEniCSx mixed csavarási próba – 2026. december 3.
+
+Futtatás (Debian rendszer-Python, valós PETSc, DOLFINx 0.10):
+    /usr/bin/python3 fenicsx-neo-hookean-twist-mixed-p.py
+Nagyobb próba, n=4:
+    /usr/bin/python3 fenicsx-neo-hookean-twist-mixed-p.py 4
+A nagyobb esetet itt nem mértük. Egy MPI-folyamattal futtatandó.
+
+Azonos fizikai feladat: 10×1×1 hasáb, bal oldalon teljes befogás;
+E=200, nu=0.49, izochor Neo-Hooke + p*log(J)-p²/(2*kappa).
+A jobb vég referenciafelületén t=F*[0,-30*(Z-0.5),30*(Y-0.5)] követőterhelés.
+Q2/Q1, 80 hexaéder, 3189 szabad ismeretlen, 27 Gauss-pont elemenként.
+Energiából képzett reziduum és teljes tangens, a követőterhelés deriváltjával.
+A teherléptetés és az 1e-7 relatív reziduumhatár az LLFEM-példáéval egyezik.
+Egy szál, egy folyamat, direkt SuiteSparse/UMFPACK mindkét oldalon.
+
+FEniCSx/DOLFINx 0.10.0.post5:
+    Első formaépítés és összeállítás, friss JIT-cache: 3.812 s
+    Két előmelegítő korrekció: 0.197 s
+    Teljes Newton-futás nulláról, előmelegítés után: 22.246 s
+    Ebből összeállítás és a terhelési skála képzése: 15.513 s
+    Ebből lineáris megoldás: 6.707 s
+    53 elfogadott teherlépés, 209 korrekció, 0 visszalépés.
+    Legnagyobb elfogadott relatív reziduum: 6.0986963e-08
+    Sarokponti elmozdulás: [-0.030219399916364974, 0.17241021974806994, -0.7486903402070253]
+    Nyomás szélsőértékei: [-4.037081489312871, 3.084804977373776]
+
+Összevetés a 2026. december 2-i, ugyanazon gépen végzett LLFEM 1.18.0 méréssel:
+    LLFEM Newton-futás: 175.656 s
+    FEniCSx Newton-futás: 22.246 s
+    LLFEM-idő / FEniCSx-idő: 7.90
+    LLFEM összeállítás: 123.909 s
+    Mindkét futás: 53 teherlépés, 209 korrekció, 0 visszalépés.
+A korábbi LLFEM-kód assembly cache-t használt, a redukálás menetét nem változtattuk.
+A mérések külön időpontban készültek; ez közelítő összehasonlítás, nem általános rangsor.
+A csomagimport, geometria/terek felépítése, végső pontkiértékelés és fájlírás
+nem része egyik Newton-időnek sem. Az előmelegítő állapotot eldobtuk.
+A FEniCSx összeállítási idő a terhelési skálát is tartalmazza; az egyes
+részidők a könyvtárak eltérő felépítése miatt tájékoztató jellegűek.
+
+Fizikai ellenőrzés az LLFEM-mel korábban ellenőrzött Gridap-mező ellenében:
+    45 belső pont, max. elmozduláseltérés: 3.703e-13
+    Max. nyomáseltérés: 4.917e-13
+    Befogási elmozdulás: 0; teherlépés- és korrekciószám egyezik.
+
+A szkript egyetlen segédfüggvénye a tömböket újra felhasználó összeállítás.
+Az anyagmodell, a teljes Newton és az adaptív teherléptetés közvetlenül olvasható.
+A futás a saját aktuális időadatait JSON-ba menti az aktuális könyvtárban.
+Meglévő JIT-cache esetén az első formaépítés ideje jelentősen csökkenhet.
+Szkript SHA256: 7a1eba360180ca930b6733ea46121761b6cf56dffb078e55da0786a3eba3d01a

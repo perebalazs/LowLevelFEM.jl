@@ -6,9 +6,9 @@ CurrentModule = LowLevelFEM
 
 This inventory covers the loaded package exports (including aliases, types,
 macros and contact constants), not unused historical source files. After this
-documentation update, all **228 defined exported bindings** have discoverable
-Julia documentation, including inherited alias/macro documentation. Four
-additional exported names have no implementation and are listed below.
+documentation update, all defined exported bindings have discoverable
+Julia documentation, including inherited alias/macro documentation. The
+current export check reports zero undefined bindings.
 Docstring presence alone does not prove every behavior is correct; signatures,
 keyword variants, examples and component conventions were reviewed separately.
 
@@ -18,9 +18,6 @@ These findings are recorded without changing executable `.jl` source:
 
 | Interface | Current behavior / recommended path |
 |:--|:--|
-| `getEigenVectors` | Exported but undefined; use `eigenVector` for eigenfields, or `output=:raw` from `solveEigen`. |
-| `nodalForce!`, `nodalAcceleration!` | Exported but undefined; no callable implementation is supplied by those names. |
-| `probe_field` | Exported but undefined; use the documented Gmsh-view `probe` interface where appropriate. |
 | `Adv(P)` | Calls the internal constructor without its velocity argument; use an explicit coefficient row times `Grad(P)` as in the [advection guide](../tutorials/poisson-and-custom-operators.md). |
 | Energy-based material tangent | The Tensors extension and DSL share `[xx,yy,zz,xy,yz,zx]`. Remove permutations from older code; see [constitutive models](constitutive.md). |
 
@@ -38,8 +35,8 @@ python3 docs/check_api_docs.py --strict
 ```
 
 The default check fails on undocumented defined exports or newly undefined
-exports, and reports the four known undefined exports as warnings. `--strict`
-also fails for those known undefined names. The checker loads the actual Julia
+exports. `--strict` also fails for any historical undefined names recognized
+by the checker. The checker loads the actual Julia
 module and uses `Base.Docs.hasdoc`, so aliases and imported macro documentation
 are handled by Julia. It does not edit the project, install packages or run
 precompile workloads. It creates a temporary script outside the repository.
@@ -78,11 +75,13 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `CoordinateSystem` | [Reference](boundary-conditions.md) |
 | `Curl` | [Reference](multifield.md) |
 | `D` | [Reference](constitutive.md) |
+| `Derivative` | [Reference](nonlinear.md) |
 | `Div` | [Reference](multifield.md) |
 | `DoFs` | [Reference](fields.md) |
 | `FDM` | [Reference](heat.md) |
 | `Field` | [Reference](preprocessing.md) |
 | `Global` | [Reference](solution.md) |
+| `Gradient` | [Reference](nonlinear.md) |
 | `Grad` | [Reference](multifield.md) |
 | `HHT` | [Reference](linear.md) |
 | `HHTaccuracyAnalysis` | [Reference](linear.md) |
@@ -113,6 +112,9 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `applyElasticSupport!` | [Reference](linear.md) |
 | `applyHeatConvection!` | [Reference](heat.md) |
 | `beltramiMichellMatrix` | [Reference](poisson.md) |
+| `AssemblyCache` | [Reference](multifield.md) |
+| `Nonlinear` | [Reference](nonlinear.md) |
+| `NonlinearAssemblyCache` | Alias of `AssemblyCache` |
 | `build_csc_pattern` | [Reference](multifield.md) |
 | `collapseMPC` | [Reference](multifield.md) |
 | `consistentToLumped` | [Reference](multifield.md) |

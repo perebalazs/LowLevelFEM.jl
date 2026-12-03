@@ -1,0 +1,10 @@
+llfem started 2026-12-03T16:35:46+01:00
+llfem completed 2026-12-03T16:41:20+01:00
+ferrite started 2026-12-03T16:41:20+01:00
+ferrite completed 2026-12-03T16:44:05+01:00
+larger_twist_benchmark/run_all.sh: line 16: syntax error near unexpected token `)'
+fenicsx started 2026-12-03T16:44:20+01:00
+fenicsx completed 2026-12-03T16:46:01+01:00
+gridap started 2026-12-03T16:46:01+01:00
+gridap completed 2026-12-03T16:57:14+01:00
+ALL FOUR COMPLETED 2026-12-03T16:57:14+01:00

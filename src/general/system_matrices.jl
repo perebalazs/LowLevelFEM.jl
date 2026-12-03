@@ -1,3 +1,15 @@
+# Dispatch on the concrete CSC type before copying individual entries.
+function _copy_system_block_column!(rowval, nzval, pos, A::SparseMatrixCSC, col, row_offset)
+    first = A.colptr[col]
+    after = A.colptr[col + 1]
+    @inbounds for p in first:after-1
+        rowval[pos] = row_offset + A.rowval[p]
+        nzval[pos] = A.nzval[p]
+        pos += 1
+    end
+    return pos
+end
+
 """
     SystemMatrix(A::SparseMatrixCSC{Float64}, trial::Problem, test::Problem=trial)
     SystemMatrix(blocks::Matrix{SystemMatrix})
@@ -353,21 +365,9 @@ struct SystemMatrix
                     blk = blockmap[iP, jP]
                     blk === nothing && continue
 
-                    A = blk.A
-                    row_offset = offsets[iP]
-
-                    p1 = A.colptr[local_col]
-                    p2 = A.colptr[local_col + 1] - 1
-
-                    for p in p1:p2
-                        rowval[pos] =
-                            row_offset + A.rowval[p]
-
-                        nzval[pos] =
-                            A.nzval[p]
-
-                        pos += 1
-                    end
+                    pos = _copy_system_block_column!(
+                        rowval, nzval, pos, blk.A, local_col, offsets[iP]
+                    )
                 end
 
                 colptr[global_col + 1] = pos

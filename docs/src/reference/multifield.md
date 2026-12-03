@@ -661,7 +661,49 @@ K = ∫(Grad(P) ⋅ Grad(P); element_chunk_size=2048)
 
 Normally, the automatic setting should be preferred.
 
-## Reusing a CSC pattern
+## Reusing CSC patterns with `cache=`
+
+For repeated linear or nonlinear weak-form integrations, the recommended
+interface is an explicitly shared `AssemblyCache` object:
+
+```julia
+c1 = AssemblyCache()
+
+K1 = ∫(Grad(Pu) ⋅ D1 ⋅ Grad(Pu); Ω="body", cache=c1)
+K2 = ∫(Grad(Pu) ⋅ D2 ⋅ Grad(Pu); Ω="body", cache=c1)
+```
+
+Creating `c1` does not access the current mesh. The first integral fills
+the cache on demand; later integrals reuse compatible CSC structures. The
+same object may be passed to compound and multifield forms, and to
+nonlinear residual/tangent assembly. Different trial/test Problems and
+physical groups get their own entries. Every numerical matrix is assembled
+from zero and returned independently; no `fill!` is required. Pure load
+integrals accept the keyword without storing a matrix pattern.
+
+**Omitting `cache` is equivalent to `cache=nothing`.** Create the object once
+outside the iteration, not inside each call. If the mesh or physical-group
+topology changes, use `empty!(c1)` or create a new cache. Coefficient values
+and current solution fields are evaluated afresh. The cache
+is intended for ordinary CSC element assembly, not IJV, GLL or specialized
+ContactGap structures. The previous name `NonlinearAssemblyCache()` is an
+alias of `AssemblyCache()`.
+
+For nonlinear forms, `AssemblyCache()` also retains reference Jacobians,
+transformed basis gradients and integration weights. Terms integrated on the
+same mesh entities with the same quadrature share these arrays, including
+across Newton iterations. Different quadrature rules get separate entries.
+Use `AssemblyCache(; geometry=false)` to store only CSC patterns and save
+memory. Linear forms only use the CSC patterns. Use `empty!(c1)` to release
+all entries, especially after remeshing or changing physical groups. The
+nonlinear cache checks coordinates and element connectivity before reusing
+a geometry entry.
+
+### Manual CSC pattern reuse (`csc_matrix`)
+
+The lower-level `csc_matrix` interface remains available when the user
+needs direct control of the sparse matrix storage. Do not combine it with
+`cache`.
 
 For repeated assembly on the same mesh and domain with compatible trial and
 test spaces, the structural pattern can be built once and reused:
@@ -774,6 +816,7 @@ SurfaceSymGrad
 ∫
 ∫Ω
 ∫Γ
+AssemblyCache
 build_csc_pattern
 ```
 

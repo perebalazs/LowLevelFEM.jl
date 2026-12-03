@@ -1,4 +1,4 @@
-# Legacy Nonlinear Assembly API
+# Nonlinear Assembly API
 
 ```@meta
 CurrentModule = LowLevelFEM
@@ -9,7 +9,33 @@ for compatibility. Modern [constitutive response and tensor conversion](constitu
 and [DSL nonlinear formulations](../tutorials/nonlinear-large-deformation.md)
 are documented separately.
 
-## Kinematics and Constitutive Terms
+## Automatic differentiation of weak forms
+
+```@docs
+Nonlinear
+Gradient
+Derivative
+```
+
+See the [nonlinear DSL tutorial](../tutorials/nonlinear-large-deformation.md)
+for a complete Newton iteration using the existing linear solver. The shared
+[`AssemblyCache`](@ref) supports both
+linear and nonlinear forms; `NonlinearAssemblyCache()` remains an alias.
+
+The scalar energy determines the constitutive derivatives. For a
+deformation-gradient matrix `F` and pressure `p`, write
+
+```julia
+P = Gradient(H -> ψ(H, p), F)      # ∂ψ/∂F
+c = Derivative(q -> ψ(F, q), p)    # ∂ψ/∂p
+```
+
+For `ψ(F)`, the stress expression is `Gradient(ψ, F)`. These operations
+use ForwardDiff and support its nested differentiation in nonlinear
+assembly. `Gradient` preserves the input array shape. `Grad(U)` creates
+the spatial weak-form operator for the field descriptor `U`.
+
+## Legacy Kinematics and Constitutive Terms
 
 ```@docs
 nodePositionVector

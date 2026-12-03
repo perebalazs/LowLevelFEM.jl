@@ -625,7 +625,7 @@ end
 
 function _assemble(
     term::WeakTerm{BilinearTerm}, dom, weight=nothing, gauss=:full,
-    threads=:auto, assembly::Symbol=:csc)
+    threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
     Pu = term.term.a.P
 
@@ -635,6 +635,9 @@ function _assemble(
     end
 
     coef = term.term.coef
+    _check_cache_operators(cache,term.term.a.op,term.term.b.op)
+    Kbuffer = cache === nothing ? nothing :
+        _assembly_pattern(cache,term.term.a.P,term.term.b.P,dom)
 
     K = assemble_operator(
         term.term.a.P,
@@ -646,7 +649,8 @@ function _assemble(
         domain=dom,
         gauss=gauss,
         assembly = assembly === :csc ? :csc : :matrix,
-        threads=threads
+        threads=threads,
+        K=Kbuffer
     )
 
     assembly === :csc && dropzeros!(K.A)
@@ -656,16 +660,16 @@ end
 
 function _assemble(
     expr::WeakSum, dom, weight, gauss=:full,
-    threads=:auto, assembly::Symbol=:csc)
+    threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
-    _assemble(expr.a, dom, weight, gauss, threads, assembly) +
-        _assemble(expr.b, dom, weight, gauss, threads, assembly)
+    _assemble(expr.a, dom, weight, gauss, threads, assembly, cache) +
+        _assemble(expr.b, dom, weight, gauss, threads, assembly, cache)
 
 end
 
 function _assemble(
     term::WeakTerm{LinearTerm}, dom, weight=nothing, gauss=:full,
-    threads=:auto, assembly::Symbol=:csc)
+    threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
     t = term.term
     chain = t.chain
@@ -706,7 +710,7 @@ end
 
 """
     ∫(expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
-      threads=:auto, assembly=:csc)
+      threads=:auto, assembly=:csc, cache=nothing)
 
 Assemble a finite element operator from a weak-form expression.
 
@@ -810,6 +814,14 @@ additional numeric or nodal scalar-field factor. Field-valued coefficients
 must satisfy the nodal-storage requirements checked by the selected path;
 convert explicitly with `elementsToNodes` when needed.
 
+Use `c1 = AssemblyCache()` once outside a sequence of integrations and pass
+`cache=c1` explicitly to reuse structural CSC patterns for linear and
+nonlinear weak forms. Omitting the keyword is equivalent to `cache=nothing`.
+Numerical values are always freshly assembled, returned matrices are
+independent, and different field pairs/domains get separate patterns.
+Call `empty!(c1)` after remeshing. Pure load-vector forms accept the
+keyword but do not need a CSC pattern.
+
 Single bilinear and compound forms additionally accept `csc_matrix`,
 `element_chunk_size`, and, for a single bilinear term, `updateFrom`; these
 keywords are not available for every weak sum or linear-form method.
@@ -822,7 +834,7 @@ spatial result is intended.
 """
 function ∫(
     expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
-    threads=:auto, assembly::Symbol=:csc)
+    threads=:auto, assembly::Symbol=:csc, cache::Union{Nothing,AssemblyCache}=nothing)
 
     gauss === :gll && error(
         "GLL quadrature currently supports only a single bilinear term of " *
@@ -835,14 +847,15 @@ function ∫(
 
     dom = _domain_spec(; Ω=Ω, Γ=Γ)
 
-    return _assemble(expr, dom, weight, gauss, threads, assembly)
+    _check_assembly_cache(cache,assembly,nothing)
+    return _assemble(expr, dom, weight, gauss, threads, assembly, cache)
 
 end
 
 """
     ∫(t::BilinearTerm; Ω=nothing, Γ=nothing, weight=nothing,
       gauss=:full, threads=:auto, assembly=:csc,
-      csc_matrix=nothing, element_chunk_size=:auto, updateFrom=nothing)
+      csc_matrix=nothing, cache=nothing, element_chunk_size=:auto, updateFrom=nothing)
 
 Assemble one bilinear term.
 
@@ -852,6 +865,12 @@ prebuilt `SparseMatrixCSC{Float64,Int}` is supplied, its complete pattern is
 preserved so that it can be reused. Assembly adds to its current `nzval`
 contents; reset them with `fill!(csc_matrix.nzval, 0.0)` before starting an
 independent assembly.
+
+For automatic pattern management, create an `AssemblyCache()` and pass it
+as `cache=c1`. Its patterns remain unchanged and returned matrix values are
+independent, so no manual resetting is required. Do not combine `cache` with
+`csc_matrix`. GLL and ContactGap use specialized patterns and do not support
+this cache.
 
 Use `assembly=:ijv` for the legacy triplet-based path. `csc_matrix` and
 `element_chunk_size` apply only to direct CSC assembly.
@@ -866,6 +885,7 @@ function ∫(t::BilinearTerm;
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
+    cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto,
     updateFrom=nothing)
 
@@ -878,6 +898,9 @@ function ∫(t::BilinearTerm;
         "csc_matrix is only valid with assembly=:csc."
     )
 
+    _check_assembly_cache(cache,assembly,csc_matrix)
+    _check_cache_operators(cache,t.a.op,t.b.op)
+
     dom = _domain_spec(; Ω=Ω, Γ=Γ)
 
     Pu = t.a.P
@@ -888,6 +911,7 @@ function ∫(t::BilinearTerm;
     end
 
     if gauss === :gll
+        cache === nothing || throw(ArgumentError("GLL quadrature does not support AssemblyCache."))
         assembly === :csc || error(
             "GLL quadrature currently supports only assembly=:csc."
         )
@@ -918,6 +942,8 @@ function ∫(t::BilinearTerm;
         )
     end
 
+    Kbuffer = cache === nothing ? csc_matrix : _assembly_pattern(cache,t.b.P,t.a.P,dom)
+
     K = if updateFrom === nothing
         assemble_operator(
             t.b.P,
@@ -930,7 +956,7 @@ function ∫(t::BilinearTerm;
             gauss = gauss,
             assembly = assembly === :csc ? :csc : :matrix,
             threads=threads,
-            K=csc_matrix,
+            K=Kbuffer,
             element_chunk_size=element_chunk_size
         )
     else
@@ -945,7 +971,7 @@ function ∫(t::BilinearTerm;
             gauss = gauss,
             assembly = assembly === :csc ? :csc : :matrix,
             threads=threads,
-            K=csc_matrix,
+            K=Kbuffer,
             element_chunk_size=element_chunk_size,
             updateFrom=updateFrom
         )
@@ -977,19 +1003,21 @@ function ∫(a::OpApplied, b::OpApplied;
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
+    cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto,
     updateFrom=nothing)
 
-    if gauss === :gll
+    if gauss === :gll || cache !== nothing
         return ∫(
             BilinearTerm(a, 1.0, b);
             Ω=Ω,
             Γ=Γ,
             weight=weight,
-            gauss=:gll,
+            gauss=gauss,
             threads=threads,
             assembly=assembly,
             csc_matrix=csc_matrix,
+            cache=cache,
             element_chunk_size=element_chunk_size,
             updateFrom=updateFrom
         )
@@ -1059,7 +1087,7 @@ function ∫(a::OpApplied, b::OpApplied;
 
 end
 
-function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto)
+function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
 
     gauss === :gll && error(
         "GLL quadrature for linear forms is not yet implemented."
@@ -1097,9 +1125,9 @@ function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
 
 end
 
-function ∫(mc::MatrixChain; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto)
+function ∫(mc::MatrixChain; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
 
-    return ∫(LinearTerm(mc); Ω=Ω, Γ=Γ, weight=weight, gauss=gauss, threads=threads)
+    return ∫(LinearTerm(mc); Ω=Ω, Γ=Γ, weight=weight, gauss=gauss, threads=threads, cache=cache)
 
 end
 

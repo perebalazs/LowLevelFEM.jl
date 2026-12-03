@@ -1,0 +1,3 @@
+implementation,version,n,order,cells,free_dofs,julia_threads,blas_threads,jacobian_mode,cold_assembly_seconds,warmup_seconds,newton_seconds,assembly_seconds,extra_residual_preparation_seconds,linear_solve_inclusive_seconds,external_scale_seconds,accepted_steps,newton_corrections,rejected_steps,max_relative_residual
+Gridap,0.20.12,2,2,80,3189,1,1,local,122.48019695281982,7.620377063751221,213.57215094566345,194.05731320381165,0.0,14.979249000549316,4.149824857711792,53,209,0,6.098696550688532e-8
+LowLevelFEM,1.18.0,2,2,80,3189,1,1,Nonlinear,21.895116090774536,6.048330068588257,175.65635585784912,123.90879201889038,15.411968231201172,36.25861740112305,0.0,53,209,0,6.098698503435632e-8

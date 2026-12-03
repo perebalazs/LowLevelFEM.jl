@@ -2135,6 +2135,7 @@ function materialTangentMatrix(
                 et = elemTypes[it]
                 _, _, order, numNodes, _, _ =
                     gmsh.model.mesh.getElementProperties(et)
+                numNodes = Int(numNodes)
 
                 ip, wip =
                     gmsh.model.mesh.getIntegrationPoints(et, "Gauss$(2order+1)")
@@ -2461,6 +2462,7 @@ function initialStressMatrix(
                 et = elemTypes[it]
                 _, _, order, numNodes, _, _ =
                     gmsh.model.mesh.getElementProperties(et)
+                numNodes = Int(numNodes)
 
                 ip, wip =
                     gmsh.model.mesh.getIntegrationPoints(et, "Gauss$(2order+1)")
@@ -2783,6 +2785,7 @@ function internalForceVector(
                 et = elemTypes[it]
                 _, _, order, numNodes, _, _ =
                     gmsh.model.mesh.getElementProperties(et)
+                numNodes = Int(numNodes)
 
                 ip, wip =
                     gmsh.model.mesh.getIntegrationPoints(et, "Gauss$(2order + 1)")
@@ -3124,6 +3127,7 @@ function externalTangentFollower(
                 et = elemTypes[it]
                 _, _, order, numNodes, _, _ =
                     gmsh.model.mesh.getElementProperties(et)
+                numNodes = Int(numNodes)
 
                 ip, wip =
                     gmsh.model.mesh.getIntegrationPoints(et, "Gauss$(2order + 1)")

@@ -1,0 +1,29 @@
+Nagyobb mixed csavarási próba – 2026. december 3.
+
+270 hexaéder, Q2/Q1, 9316 szabad ismeretlen, n=3. A korábbi n=2 próba 80 elemet és 3189 szabad ismeretlent használt.
+Egy Julia-/BLAS-szál, FEniCSx esetében egy MPI-folyamat. Direkt lineáris megoldás. A négy program egymás után futott.
+Azonos Neo-Hooke mixed szabadenergia, F*t0 követőteher és annak deriváltja, 27/9 Gauss-pont elemenként/felületenként.
+Két előmelegítő korrekció után nulláról kezdődik a teljes Newton-idő. A csomagimport, háló/terek felépítése, első összeállítás és a végső pontkiértékelés ezen az időn kívül történik.
+A csúcsmemória a teljes folyamat legnagyobb rezidens memóriája /usr/bin/time -v szerint, MiB-ban. Tartalmazza a környezetet, a JIT-fordítást és az eredménykiértékelést is. A Julia allokált bájtjai és a csúcsmemória különböző mérőszámok.
+A memória az itt használt futtatható kódokra vonatkozik. Gridap és FEniCSx minden elfogadott állapotot megőriz, az LLFEM és Ferrite mérőkódja csak az aktuális állapotot és a konvergenciatörténetet őrzi.
+Az LLFEM geometriai cache-t használ és megtartja a prepare_multifield_system/solveField menetét. Ferrite közös lokális energiahessianból állítja össze a mixed blokkokat, és a bal oldali szabad ismeretleneket koordináta szerint választja ki. Gridap :local móddal fut. FEniCSx UFL/FFCx energiaderiválást és UMFPACK-ot használ.
+A részidők kissé eltérő munkát tartalmaznak. LLFEM lineáris idejében a solveField előkészítése is szerepel, Gridap külön méri a külső skálát, FEniCSx a skálát az összeállítási időbe számítja.
+
+Program | Előmelegített Newton [s] | Összeállítás [s] | Teljes folyamat csúcsmemóriája [MiB]
+LLFEM 1.18.0 | 252.23 | 118.32 | 1570.8
+Gridap 0.20.12 | 547.17 | 470.13 | 1581.8
+Ferrite 1.6.0 | 122.08 | 46.98 | 992.5
+FEniCSx 0.10.0.post5 | 94.00 | 52.74 | 223.3
+
+Minden program 53 elfogadott teherlépést és 209 korrekciót végzett, 0 visszalépéssel. A terhelési út és a korrekciószám minden lépésben egyezik.
+A végső mezők összevetése 45 belső pontban
+LLFEM–Gridap: max elmozduláseltérés 7.12e-11, max nyomáseltérés 4.98e-11
+LLFEM–Ferrite: max elmozduláseltérés 7.11e-11, max nyomáseltérés 5e-11
+LLFEM–FEniCSx: max elmozduláseltérés 7.11e-11, max nyomáseltérés 5e-11
+
+A teljes futássorozat 55 perces időkorláttal indult. A futások egyszeri mérések, a háttérterhelés és az órajel eltérései befolyásolhatják őket.
+
+LLFEM / FEniCSx Newton-idő: 2.683
+LLFEM / Ferrite Newton-idő: 2.066
+LLFEM / Gridap Newton-idő: 0.461
+A futtató a második program után egy útvonaljavítás miatt megszakadt. A két elkészült mérés megmaradt, a FEniCSx és a Gridap innen folytatódott, egymás után. A négy számítás 16:35:46 és 16:57:14 között fejeződött be.

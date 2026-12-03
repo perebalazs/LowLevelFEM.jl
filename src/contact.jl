@@ -5005,8 +5005,11 @@ function (G::OpApplied)(
     absolute::Bool=false
     )
 
-    G.op isa ContactGapOp ||
-        error("Only ContactGap applied operators are callable on VectorField objects.")
+    if !(G.op isa ContactGapOp)
+        gauss === nothing && step == u.nsteps && !absolute ||
+            throw(ArgumentError("ContactGap evaluation keywords are not supported for nonlinear operator arguments."))
+        return _nonlinear_argument(G, u)
+    end
 
     if gauss === nothing
         return _contact_gap_field_values(

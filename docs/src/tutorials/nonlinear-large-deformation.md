@@ -6,6 +6,127 @@ pieces; `solveField` solves a linear system and does not run Newton iteration.
 The old dedicated total-Lagrangian assembly functions remain in the
 [legacy nonlinear reference](../reference/nonlinear.md).
 
+## Automatic differentiation of a nonlinear weak form
+
+For a single nodal unknown, `Nonlinear` can assemble the residual and its
+consistent Jacobian of the **discretized** weak form in the same quadrature
+loop. It uses the optional ForwardDiff extension (`using ForwardDiff`).
+Existing linear assembly and `solveField` do not require ForwardDiff.
+
+For example, consider temperature-dependent diffusion with
+`q(t,g) = (1 + t^2) * g`. The finite-element form can be written almost
+exactly as the mathematical expression:
+
+```julia
+using LowLevelFEM, ForwardDiff, LinearAlgebra
+
+let
+    structured_rect_mesh(n=4, order=1)
+    T = Field([Material("body")]; type=:ScalarField, dim=2, fieldName=:t)
+    t = scalarField(T, "body", 0.0)
+
+    q = Nonlinear((s, g) -> (1 + s^2) * g)
+    f = ∫(T ⋅ 0.5; Γ="right")
+    support = [BoundaryCondition("left"; field=T, t=0.0)]
+    free = freeDoFs(T, support)
+
+    for i in 1:30
+        r, K = ∫(Grad(T)' ⋅ q(T(t), Grad(T)(t)); Ω="body")
+        R = f - r
+        norm(R.a[free]) < 1e-10 && break
+        t = t + solveField(K, R; support)
+    end
+    r, K = ∫(Grad(T)' ⋅ q(T(t), Grad(T)(t)); Ω="body")
+    @assert norm((f-r).a[free]) < 1e-10
+end
+```
+
+Using `T(t)` or `Grad(T)(t)` constructs deferred pointwise operator
+arguments; it does not interpolate a new field in advance. The user
+function receives the actual values at each quadrature point. Both the
+residual and its derivative use those same values. One-component operator
+outputs are scalars; multi-component outputs are vectors in the existing DSL
+component order.
+
+The same interface works for a vector or tensor unknown, including composed
+operators (e.g. `B = A₁ ⋅ Grad(U) + A₂ ⋅ U`):
+
+```julia
+B = SymGrad(U)
+σ = Nonlinear(ε -> D₀ * ε + α * dot(ε, ε) * ε)
+r, K = ∫(B' ⋅ σ(B(u)); Ω="body")
+```
+
+Known Number and ScalarField coefficients in operator chains keep their
+usual meaning. To use a spatially varying constitutive matrix directly
+inside a response, pass it as an explicit fixed argument, e.g.
+`σ = Nonlinear((ε,D) -> D*ε)` and `σ(B(u), Dfield)`. Those coefficients
+are sampled in the usual way and held fixed during differentiation;
+dependencies on the unknown must be expressed through operator arguments.
+Functions should use generic Julia arithmetic and must not mutate
+Gauss-point history during evaluation.
+
+## Coupled nonlinear fields and sums
+
+Different fields on the same reference mesh can be supplied to a response.
+Each bound operator argument acts on one Problem; combine different fields
+as separate arguments in the response. Compound tests can span fields.
+For a mixed displacement–pressure formulation, let `U` and `Q` be the
+displacement and pressure descriptors and `u` and `p` their current nodal
+solutions. Define the first Piola stress `P` and the volume constraint `c`
+as pointwise `Nonlinear` functions. For a finite bulk modulus `κ`:
+
+```julia
+G = Grad(U)
+c1 = AssemblyCache()
+
+r, K = ∫(G' ⋅ P(G(u), Q(p)) +
+         Q ⋅ c(G(u)) -
+         Q ⋅ (1/κ) ⋅ Q; Ω="body", cache=c1)
+```
+
+The result contains the complete block tangent, including the off-diagonal
+derivatives, and a `SystemVector` residual. Field order is the first
+occurrence of each test field, followed by any trial-only fields. A bilinear
+term contributes its action on the current solution to the residual and its
+matrix to the tangent. A known linear load contributes only to the residual,
+with its supplied sign. If a linear trial field has no nonlinear argument
+elsewhere in the sum, specify its current solution with `at=(u,p,...)`.
+
+A Newton correction uses the existing mixed solver:
+
+```julia
+R = f - r
+Δu, Δp = solveField(K, R; support)
+u = u + Δu
+p = p + Δp
+```
+
+For reduced-order fields, MPCs or other constraints, assess convergence in
+the admissible test space, not in the unprojected nodal residual. For
+homogeneous corrections, `LowLevelFEM.prepare_multifield_system(K, R,
+support).B` is the projected free residual in the solver's coordinates.
+
+The optional `AssemblyCache` reuses structural CSC patterns and the reference
+geometry used by nonlinear terms. Use `AssemblyCache(; geometry=false)` to
+retain only CSC patterns. Pass `cache=c1` explicitly to reuse the same
+object; omitting the keyword means `cache=nothing`. The previous
+`NonlinearAssemblyCache()` name is an alias. Every residual and tangent is
+recomputed from the current material values and solution. Returned matrices
+remain independent. Clear the cache with `empty!(c1)` after remeshing or
+changing the integration topology. Each worker also reuses its local
+operator matrices, product buffers and ForwardDiff configuration during
+assembly.
+
+The nonlinear DSL supports single-step nodal states, `Ω`/`Γ`, scalar
+weights, a common Gauss rule per nonlinear term and threaded CSC assembly.
+GLL, nonlinear ContactGap linearization, stored Gauss-point history and a
+built-in Newton solver are not included. Energy-based tangents can already
+be obtained by wrapping a ForwardDiff gradient in `Nonlinear`, as shown
+in the development Neo-Hookean example. The user controls the iteration and
+load steps; for nonzero prescribed values use homogeneous correction
+conditions after setting the prescribed values in the current solution.
+
 ## Kinematics from a displacement field
 
 For a three-component displacement field `u`, construct the deformation gradient

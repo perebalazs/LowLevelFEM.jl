@@ -2,6 +2,7 @@
 include("multifield/operators.jl")
 include("multifield/coefficients.jl")
 include("multifield/bilinear_assembly.jl")
+include("multifield/assembly_cache.jl")
 include("multifield/linear_assembly.jl")
 include("multifield/reduction.jl")
 include("multifield/expressions.jl")
