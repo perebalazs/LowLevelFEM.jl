@@ -88,7 +88,7 @@ using ForwardDiff
     end
 end
 
-@testset "Opt-in nonlinear reference geometry cache" begin
+@testset "Nonlinear reference geometry cache" begin
     with_test_gmsh() do
         structured_rect_mesh(n=2, order=2)
         mat = Material("body")
@@ -100,7 +100,7 @@ end
         D = Div(U)
         first_term(p) = D' ⋅ response(D(u), Q(p))
         form(p) = first_term(p) + Q ⋅ response(D(u), Q(p))
-        cache = NonlinearAssemblyCache(; geometry=true)
+        cache = NonlinearAssemblyCache()
 
         ∫(first_term(p); Ω="body", cache, threads=1)
         @test length(cache.geometry) == 1
@@ -110,6 +110,14 @@ end
         @test only(values(cache.geometry)) === volume
         @test r.a == r0.a
         @test K.A == K0.A
+
+        # Opting out of geometry reuse keeps the CSC pattern cache active.
+        patterns_only = AssemblyCache(; geometry=false)
+        rp, Kp = ∫(form(p); Ω="body", cache=patterns_only, threads=1)
+        @test patterns_only.geometry === nothing
+        @test !isempty(patterns_only.patterns)
+        @test rp.a == r0.a
+        @test Kp.A == K0.A
 
         # Current fields, coefficients and quadrature may change independently.
         p2 = 2.0*p

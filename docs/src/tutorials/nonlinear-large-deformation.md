@@ -107,14 +107,16 @@ the admissible test space, not in the unprojected nodal residual. For
 homogeneous corrections, `LowLevelFEM.prepare_multifield_system(K, R,
 support).B` is the projected free residual in the solver's coordinates.
 
-The optional `AssemblyCache` reuses the structural CSC patterns between
-linear and nonlinear integrations. Pass `cache=c1` explicitly to reuse the
-same object; omitting the keyword means `cache=nothing`. The previous
-`NonlinearAssemblyCache()` name is an alias. It does not cache material values or the current
-solution; every residual and tangent is recomputed. Returned matrices remain
-independent. Clear the cache with `empty!(c1)` after remeshing or changing
-the integration topology. Each worker also reuses its local operator
-matrices, product buffers and ForwardDiff configuration during assembly.
+The optional `AssemblyCache` reuses structural CSC patterns and the reference
+geometry used by nonlinear terms. Use `AssemblyCache(; geometry=false)` to
+retain only CSC patterns. Pass `cache=c1` explicitly to reuse the same
+object; omitting the keyword means `cache=nothing`. The previous
+`NonlinearAssemblyCache()` name is an alias. Every residual and tangent is
+recomputed from the current material values and solution. Returned matrices
+remain independent. Clear the cache with `empty!(c1)` after remeshing or
+changing the integration topology. Each worker also reuses its local
+operator matrices, product buffers and ForwardDiff configuration during
+assembly.
 
 The nonlinear DSL supports single-step nodal states, `Ω`/`Γ`, scalar
 weights, a common Gauss rule per nonlinear term and threaded CSC assembly.

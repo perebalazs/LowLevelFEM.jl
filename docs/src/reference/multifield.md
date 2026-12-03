@@ -689,16 +689,15 @@ is intended for ordinary CSC element assembly, not IJV, GLL or specialized
 ContactGap structures. The previous name `NonlinearAssemblyCache()` is an
 alias of `AssemblyCache()`.
 
-For nonlinear forms on a fixed reference mesh, use
-`c1 = AssemblyCache(; geometry=true)` to also retain the reference Jacobians,
+For nonlinear forms, `AssemblyCache()` also retains reference Jacobians,
 transformed basis gradients and integration weights. Terms integrated on the
 same mesh entities with the same quadrature share these arrays, including
 across Newton iterations. Different quadrature rules get separate entries.
-The option uses extra memory, proportional to the number of retained elements,
-quadrature points and basis gradients. Linear forms continue to reuse CSC
-patterns. Use `empty!(c1)` to release all entries, especially after remeshing
-or changing physical groups. The nonlinear cache checks coordinates and
-element connectivity before reusing a geometry entry.
+Use `AssemblyCache(; geometry=false)` to store only CSC patterns and save
+memory. Linear forms only use the CSC patterns. Use `empty!(c1)` to release
+all entries, especially after remeshing or changing physical groups. The
+nonlinear cache checks coordinates and element connectivity before reusing
+a geometry entry.
 
 ### Manual CSC pattern reuse (`csc_matrix`)
 

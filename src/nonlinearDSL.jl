@@ -1,6 +1,35 @@
 # Nonlinear weak forms. Only the local response is differentiated; the
 # existing field, coefficient and sparse assembly storage stays Float64.
-export Nonlinear
+export Nonlinear, Gradient, Derivative
+
+"""
+    Gradient(ψ, F::AbstractArray)
+
+Differentiate a scalar-valued function `ψ` with respect to the components of
+`F`. The result has the shape and component ordering of `F`. For a free
+energy per reference volume, `Gradient(ψ, F)` gives the first Piola stress
+when `F` is the deformation-gradient matrix.
+
+Load `ForwardDiff` to enable this operation. It supports nested automatic
+differentiation, including the consistent tangent in `Nonlinear` forms.
+For a mixed energy, hold the pressure fixed with
+`Gradient(H -> ψ(H, p), F)`. Use [`Derivative`](@ref) for a scalar argument.
+"""
+function Gradient end
+
+"""
+    Derivative(ψ, p::Real)
+
+Differentiate a scalar-valued function with respect to a scalar argument.
+For a mixed free energy, `Derivative(q -> ψ(F, q), p)` gives ∂ψ/∂p with
+`F` held fixed. Load `ForwardDiff` to enable this operation.
+"""
+function Derivative end
+
+Gradient(ψ, F::AbstractArray) =
+    error("Gradient requires ForwardDiff. Load it with `using ForwardDiff`.")
+Derivative(ψ, p) =
+    error("Derivative requires ForwardDiff. Load it with `using ForwardDiff`.")
 
 """
     Nonlinear(f)
@@ -598,10 +627,11 @@ Each nonlinear term uses one common quadrature rule for its operators.
 `:auto` uses their shared rule when all agree, otherwise full integration.
 Explicit `gauss` overrides this choice. GLL and ContactGap linearization
 are not supported. An optional `AssemblyCache()` (also named `NonlinearAssemblyCache()`)
-reuses CSC patterns between linear and nonlinear integrations. Use
-`AssemblyCache(; geometry=true)` to also reuse reference element geometry
-and gradients for each quadrature rule. Pass the same object explicitly with
-`cache=c1`; omit it to disable reuse. Discard or empty it after remeshing.
+reuses CSC patterns between linear and nonlinear integrations and reference
+element geometry and gradients for each quadrature rule in nonlinear terms.
+Use `AssemblyCache(; geometry=false)` to cache only CSC patterns. Pass the
+same object explicitly with `cache=c1`; omit it to disable reuse. Discard or
+empty it after remeshing.
 
 The caller manages convergence, load increments and boundary conditions;
 use the ordinary `solveField(K, f-r)` for the Newton correction.

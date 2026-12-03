@@ -17,7 +17,7 @@ LowLevelFEM is a Julia package for finite element analysis with an engineering-f
 designed to assemble finite element operators explicitly at matrix and field level.  
 It exposes each phase of the workflow as simple functions (mesh → matrices → loads/BCs → solve → postprocess → visualize), so you can customize, combine, or inspect any step **at matrix and field level**.  
 Typical tasks such as strain energy or resultants are one-liners (for example, `U = q' * K * q / 2`).
-The package is suitable not only for classical structural mechanics problems, but also for rapid assembly of general linear PDEs expressed in weak form.
+The package is suitable not only for classical structural mechanics problems, but also for rapid assembly of general linear and nonlinear PDEs expressed in weak form.
 
 “Low-level” here refers to direct access to finite element fields, operators, matrices, weak forms, and assembly results, rather than to explicit element-loop programming.
 
@@ -68,6 +68,7 @@ LowLevelFEM supports two complementary workflows. **Engineering analyses** can s
 - **Matrix-level control:** inspect, combine, transform, and reuse assembled stiffness, mass, damping, capacity, coupling, and load operators; no user-written element loops are required for standard weak-form assembly.
 - **Multifield and mixed problems:** block `SystemMatrix`/`SystemVector` systems for coupled fields, including mixed-order and Taylor–Hood-type formulations using algebraic p/(p−1) reduction without remeshing.
 - **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces; experimental spectral transformations are available for supported line and complete quadrangle elements.
+- **Nonlinear weak forms:** `Nonlinear` responses generate residuals and consistent tangents through automatic differentiation, including coupled and mixed fields. `Gradient` and `Derivative` express constitutive derivatives of scalar energies.
 - **Nonlinear and evolving operators:** define and update material, geometric, coupling, and load terms at the operator level. HHT, CDM, and FDM expose `modifyA0`, `modifyA1`, `modifyA2` (where applicable), and `modifyRHS` callbacks; consistent tangent/residual pairs can be supplied explicitly.
 - **Efficient sparse assembly:** shared-memory multithreading, direct CSC assembly by default, optional triplet/IJV assembly, and reusable CSC sparsity patterns for repeated matrix construction.
 
@@ -174,6 +175,35 @@ abstraction:
 
 The higher-level functions are convenience wrappers; the underlying matrices,
 fields and operators remain accessible throughout the workflow.
+
+### Nonlinear weak forms and energy-based materials
+
+Install and load the optional ForwardDiff package to obtain a residual and its consistent
+Newton tangent from a pointwise `Nonlinear` response. `Gradient(ψ, F)` differentiates
+a scalar energy with respect to the components of a vector or matrix;
+`Derivative(ψ, p)` handles a scalar argument, such as mixed pressure.
+
+For the displacement `u` and operators from the preceding example, one Newton
+correction for a nonlinear elastic energy reads
+
+```julia
+using LowLevelFEM, ForwardDiff, LinearAlgebra
+
+ψ(ε) = dot(ε, C * ε) / 2 + 0.1 * dot(ε, ε)^2
+σ = Nonlinear(ε -> Gradient(ψ, ε))
+B = SymGrad(Pu)
+cache = AssemblyCache()
+
+r, K = ∫(B' ⋅ σ(B(u)); Ω="body", cache)
+Δu = solveField(K, f - r; support=[bc])
+u = u + Δu
+```
+
+Create `cache` once before the Newton loop. It reuses CSC patterns and, by
+default, reference geometry for nonlinear terms. `geometry=false` retains only
+CSC patterns. Clear the cache with `empty!(cache)` after remeshing. Coupled and
+mixed forms assemble block residuals and tangents with the same syntax. The
+caller controls convergence and load stepping. See the [nonlinear DSL tutorial](docs/src/tutorials/nonlinear-large-deformation.md).
 
 ### For interactive work with custom geometries
 

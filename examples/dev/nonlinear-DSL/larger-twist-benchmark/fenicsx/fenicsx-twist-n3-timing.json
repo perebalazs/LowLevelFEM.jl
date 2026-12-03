@@ -1,0 +1,29 @@
+{
+  "dolfinx": "0.10.0.post5",
+  "n": 3,
+  "order": 2,
+  "cells": 270,
+  "free_dofs": 9316,
+  "threads": 1,
+  "mpi_processes": 1,
+  "solver": "UMFPACK",
+  "quadrature_degree": 5,
+  "first_form_build_and_assembly_seconds": 4.401726768000117,
+  "warmup_seconds": 0.9652116009997371,
+  "newton_seconds": 94.00042959299981,
+  "assembly_seconds": 52.73741831699863,
+  "linear_seconds": 41.234578261995466,
+  "accepted_steps": 53,
+  "rejected_steps": 0,
+  "newton_corrections": 209,
+  "max_relative_residual": 6.182650780211012e-08,
+  "tip_corner_displacement": [
+    -0.031271342967843466,
+    0.18999736095550668,
+    -0.7064652744785253
+  ],
+  "pressure_range": [
+    -9.096799967494137,
+    11.080800724672926
+  ]
+}

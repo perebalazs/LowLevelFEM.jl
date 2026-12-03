@@ -1,5 +1,45 @@
 using ForwardDiff
 
+@testset "Energy Gradient and Derivative" begin
+    F = [1.1 0.2 -0.1; 0.03 0.9 0.07; 0.06 -0.04 1.2]
+    weights = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+    ψ(F,p) = sum(weights .* F.^2)/2 + p*sum(F) - p^2/8
+    p = 0.4
+    expected = weights .* F .+ p
+    @test Gradient(H -> ψ(H,p),F) ≈ expected
+    @test size(Gradient(H -> ψ(H,p),F)) == size(F)
+    @test Gradient(H -> ψ(H,p),F) == ForwardDiff.gradient(H -> ψ(H,p),F)
+    @test Derivative(q -> ψ(F,q),p) ≈ sum(F)-p/4
+    @test Gradient(x -> sum(abs2,x),[1.,2.,3.]) == [2.,4.,6.]
+    @test Derivative(x -> x^3,2.) == 12.
+    S = LowLevelFEM.SMatrix{3,3}(F)
+    @test Gradient(H -> ψ(H,p),S) ≈ expected
+
+    tangent = ForwardDiff.jacobian(vec(F)) do x
+        vec(Gradient(H -> ψ(H,p),reshape(x,3,3)))
+    end
+    @test tangent ≈ Diagonal(vec(weights))
+    @test ForwardDiff.derivative(q -> sum(Gradient(H -> ψ(H,q),F)),p) ≈ 9.
+    @test ForwardDiff.gradient(H -> Derivative(q -> ψ(H,q),p),F) ≈ ones(3,3)
+
+    with_test_gmsh() do
+        structured_rect_mesh(n=1,order=2)
+        T = Field([Material("body")];type=:ScalarField,dim=2,fieldName=:t)
+        t = scalarField(T,"body",(x,y,z)->0.2+x+y)
+        B = Grad(T)
+        density(s,g) = (1+s^2)*dot(g,g)/2 + s^4/4
+        flux = Nonlinear((s,g) -> Gradient(h -> density(s,h),g))
+        source = Nonlinear((s,g) -> Derivative(q -> density(q,g),s))
+        r,K = ∫(B'⋅flux(T(t),B(t)) + T⋅source(T(t),B(t));threads=1)
+        direct_flux = Nonlinear((s,g)->(1+s^2)*g)
+        direct_source = Nonlinear((s,g)->s*dot(g,g)+s^3)
+        rr,KK = ∫(B'⋅direct_flux(T(t),B(t))+T⋅direct_source(T(t),B(t));threads=1)
+        @test r.a ≈ rr.a
+        @test K.A ≈ KK.A
+        @test K.A ≈ K.A'
+    end
+end
+
 @testset "Nonlinear DSL" begin
     @test Nonlinear(x -> x^2)(3.0) == 9.0
 

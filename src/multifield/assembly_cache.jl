@@ -18,7 +18,7 @@ const _NonlinearGeometryCache = Dict{_NonlinearGeometryKey,_NonlinearGeometryBat
 const _AssemblyPatterns = Vector{Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}}
 
 """
-    AssemblyCache(; geometry=false)
+    AssemblyCache(; geometry=true)
 
 Create an initially empty cache of structural CSC sparsity patterns for
 ordinary linear and nonlinear weak-form integration. Supply the same object
@@ -40,12 +40,13 @@ cross-call cache. It cannot be combined with `csc_matrix` or IJV assembly.
 Specialized GLL and ContactGap matrix patterns are not supported. Pure
 load-vector integrals accept the keyword but do not use a matrix pattern.
 
-With `geometry=true`, nonlinear weak forms also retain reference Jacobians,
+By default, nonlinear weak forms also retain reference Jacobians,
 transformed basis gradients and integration weights. Terms on the same mesh
 entities and with the same quadrature rule share these data across calls.
-Different rules use separate entries. This option trades memory for reduced
-assembly work. Coefficients and current-state responses are evaluated on each
-call. Use `empty!(c1)` to clear both parts of the cache.
+Different rules use separate entries. Use `geometry=false` to retain only
+sparsity patterns and reduce memory use. Coefficients and current-state
+responses are evaluated on each call. Use `empty!(c1)` to clear both parts
+of the cache.
 
 `NonlinearAssemblyCache()` is a backward-compatible alias.
 """
@@ -53,7 +54,7 @@ struct AssemblyCache
     patterns::_AssemblyPatterns
     geometry::Union{Nothing,_NonlinearGeometryCache}
 end
-AssemblyCache(; geometry::Bool=false) =
+AssemblyCache(; geometry::Bool=true) =
     AssemblyCache(_AssemblyPatterns(), geometry ? _NonlinearGeometryCache() : nothing)
 AssemblyCache(patterns) = AssemblyCache(patterns, nothing)
 const NonlinearAssemblyCache = AssemblyCache

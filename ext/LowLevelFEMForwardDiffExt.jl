@@ -3,6 +3,9 @@ module LowLevelFEMForwardDiffExt
 using LowLevelFEM
 import ForwardDiff
 
+LowLevelFEM.Gradient(ψ, F::AbstractArray{<:Real}) = ForwardDiff.gradient(ψ, F)
+LowLevelFEM.Derivative(ψ, p::Real) = ForwardDiff.derivative(ψ, p)
+
 struct NonlinearADWorkspace{C,R}
     config::C
     result::R
