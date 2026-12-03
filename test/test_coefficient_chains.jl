@@ -48,6 +48,28 @@
     end
 end
 
+@testset "Typed prepared coefficient matrices" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=1,order=2)
+        P = Field([Material("body")];type=:ScalarField,dim=2)
+        c = ScalarField(P,"body",(x,y,z)->1+x+y)
+        original = Any[c 0.3; -0.2 2.0]
+        prepared = LowLevelFEM._prepare_coefficient(original, LowLevelFEM.DomainSpec(:Ω,"body"))
+        @test prepared isa LowLevelFEM._PreparedCoefficientMatrix
+        @test prepared[1,2] === 0.3
+        legacy = Matrix{Any}(prepared)
+        h = fill(1/9,9)
+        element = first(keys(prepared[1,1]))
+        value = LowLevelFEM._eval_coefficient_at_gp(prepared,element,h)
+        @test value == LowLevelFEM._eval_coefficient_at_gp(legacy,element,h)
+        ws = LowLevelFEM.OperatorWorkspace(2,9,1,2,2,2,2)
+        for matrix in (legacy,prepared)
+            plan = LowLevelFEM._prepare_coefficient_chain(Any[matrix,Matrix{Float64}(I,2,2)])
+            @test LowLevelFEM._eval_coefficient_chain_at_gp!(ws,plan,element,h) ≈ value
+        end
+    end
+end
+
 @testset "Bilinear chains preserve fields, loads and quadrature" begin
     with_test_gmsh() do
         structured_rect_mesh(n=2, order=1)

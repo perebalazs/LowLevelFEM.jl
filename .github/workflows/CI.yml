@@ -13,7 +13,11 @@ concurrency:
 
 jobs:
   test:
-    name: Run tests (Julia 1.13)
+    name: Run tests (Julia ${{ matrix.julia }})
+    strategy:
+      fail-fast: false
+      matrix:
+        julia: ['1.10', '1.13']
     runs-on: ubuntu-latest
 
     steps:
@@ -22,26 +26,33 @@ jobs:
       - name: Set up Julia
         uses: julia-actions/setup-julia@v2
         with:
-          version: '1.13'
+          version: ${{ matrix.julia }}
 
       - uses: julia-actions/cache@v3
         with:
           delete-old-caches: 'false'
 
-      - name: Run tests with coverage
+      - name: Resolve dependencies for the minimum Julia version
+        if: matrix.julia == '1.10'
+        run: rm -f Manifest.toml
+
+      - name: Run tests
         env:
           JULIA_NUM_THREADS: 2
+          LLFEM_TEST_COVERAGE: ${{ matrix.julia == '1.13' }}
         run: |
           julia --project -e '
             using Pkg;
-            Pkg.test(; coverage=true);
+            Pkg.test(; coverage=get(ENV, "LLFEM_TEST_COVERAGE", "false") == "true");
           '
 
       # --- Generate coverage report ---
       - uses: julia-actions/julia-processcoverage@v1
+        if: matrix.julia == '1.13'
 
       # --- Upload to Codecov ---
       - uses: codecov/codecov-action@v4
+        if: matrix.julia == '1.13'
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov.info
