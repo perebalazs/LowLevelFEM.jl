@@ -271,14 +271,14 @@ _nl_slot(::_NonlinearFixed) = _NLFixedSlot(nothing)
 
 function _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
     dh = ws.∂h
-    fill!(dh,0)
-    edim == 0 && return dh
+    edim == 0 && return fill!(dh, 0)
+    # Gmsh stores three reference derivatives per node, also on faces.
+    # Transform all basis gradients at a point in one matrix product.
+    reference = reshape(grad, 3, nn, nip)
     for k in 1:nip
         J = view(ws.Jac,1:P.dim,3k-2:3k-3+edim)
         transform = edim == P.dim ? inv(J)' : J*inv(J'*J)
-        for a in 1:nn
-            mul!(view(dh,:,(k-1)*nn+a),transform,view(grad,3a-2:3a-3+edim,k))
-        end
+        mul!(view(dh,:, (k-1)*nn+1:k*nn), transform, view(reference,1:edim,:,k))
     end
     return dh
 end
