@@ -1,0 +1,8 @@
+LLFEM 1.18.0: Newton 72.415 s; összeállítás összesen 36.570 s; rögzített állapot 141.004 ms, 133.277 MB/hívás
+Ferrite 1.6.0: Newton 27.811 s; összeállítás összesen 12.459 s; rögzített állapot 43.160 ms, 21.260 MB/hívás
+LLFEM/Ferrite Newton-idő: 2.60; rögzített összeállítási idő: 3.27
+53 teherlépés, 209 korrekció, 0 visszalépés.
+45 ponton max |Δu|=7.28e-11 és max |Δp|=4.89e-11. Ferrite iránymenti tangens relatív hibája: 1.01e-10.
+Egy szál, 27/9 Gauss-pont elemenként/felületenként, adaptív Newton. A rögzített állapot ideje 9 hívás mediánja.
+Ferrite: közös ForwardDiff-Hessian a mixed energiára, újrahasznált helyi és globális tömbök, közvetlen Q1 nyomástér.
+LLFEM: meglévő DSL, AssemblyCache(; geometry=true) és változatlan solveField út.

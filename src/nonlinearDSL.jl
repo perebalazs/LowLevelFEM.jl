@@ -283,6 +283,33 @@ function _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
     return dh
 end
 
+function _nonlinear_element_geometry!(ws, P, edim, nn, nip, coordinates, connectivity, offset, grad)
+    if edim == 0
+        fill!(ws.Jac, 0)
+        fill!(ws.jacDet, 1)
+    else
+        compute_element_geometry!(ws, coordinates, connectivity, offset, nn, nip, P.dim, edim, grad)
+    end
+    return _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
+end
+
+function _nonlinear_geometry_batch!(cache, key, P, nn, coordinates, connectivity, grad, weights)
+    batch = get(cache, key, nothing)
+    if batch !== nothing && batch.connectivity == connectivity && batch.coordinates == coordinates
+        return batch.elements
+    end
+    edim = key[3]
+    nip = length(weights)
+    workspace = OperatorWorkspace(P.dim, nn, nip, 1, 1, 1, 1)
+    elements = map(1:div(length(connectivity), nn)) do e
+        dh = _nonlinear_element_geometry!(workspace, P, edim, nn, nip, coordinates,
+                                          connectivity, (e-1)*nn, grad)
+        _NonlinearElementGeometry(copy(workspace.Jac), copy(dh), workspace.jacDet .* weights)
+    end
+    cache[key] = _NonlinearGeometryBatch(coordinates, connectivity, elements)
+    return elements
+end
+
 function _nonlinear_rule(term,gauss)
     gauss !== :auto && return gauss
     rules = Any[t.gauss for t in _side_terms(term.test)]
@@ -347,6 +374,7 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
     values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
     residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
     coordinates=dense_node_coordinates(P)
+    geometry_cache = cache === nothing ? nothing : cache.geometry
     domains=dom===nothing ? [DomainSpec(:Ω,mat.phName) for mat in P.material] : [dom]
 
     for domain in domains
@@ -375,14 +403,23 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                 et=types[i]
                 _,_,order,nn_raw,_,_=gmsh.model.mesh.getElementProperties(et)
                 nn=Int(nn_raw)
-                points,weights=gmsh.model.mesh.getIntegrationPoints(et,_weakform_integration_rule(et,order,rule))
+                quadrature = _weakform_integration_rule(et, order, rule)
+                points,weights=gmsh.model.mesh.getIntegrationPoints(et,quadrature)
                 nip=length(weights)
                 _,basis,_=gmsh.model.mesh.getBasisFunctions(et,points,"Lagrange")
                 _,gradbasis,_=gmsh.model.mesh.getBasisFunctions(et,points,"GradLagrange")
                 h=reshape(basis,:,nip)
                 grad=reshape(gradbasis,:,nip)
+                # Populate the cache on the calling thread. Workers only read it.
+                geometry = if geometry_cache === nothing
+                    nothing
+                else
+                    key = (P.name, P.dim, Int(edim), Int(etag), Int(et), String(quadrature))
+                    _nonlinear_geometry_batch!(geometry_cache, key, P, nn, coordinates,
+                                               connectivity[i], grad, weights)
+                end
                 _run_workers(workers) do worker
-                    ws=OperatorWorkspace(P.dim,nn,nip,1,1,1,1)
+                    ws = geometry === nothing ? OperatorWorkspace(P.dim,nn,nip,1,1,1,1) : nothing
                     base_matrices=[zeros(op_outdim(op,Q),nn*Q.pdim) for (Q,op) in bases]
                     tw=[_nl_operator_workspace(t,nn) for t in testplans]
                     iw=map(a -> a isa _NLInput ? _nl_operator_workspace(a.plan,nn) : nothing,inputs)
@@ -402,18 +439,21 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                         for (j,Q) in enumerate(trials), a in 1:nn, c in 1:Q.pdim
                             ue[j][(a-1)*Q.pdim+c]=fields[j].a[(Int(connectivity[i][offset+a])-1)*Q.pdim+c,1]
                         end
-                        if edim==0
-                            fill!(ws.Jac,0); fill!(ws.jacDet,1)
+                        if geometry === nothing
+                            dh = _nonlinear_element_geometry!(ws, P, edim, nn, nip, coordinates,
+                                                              connectivity[i], offset, grad)
+                            ws.jacDet .*= weights
+                            jac, integration_weights = ws.Jac, ws.jacDet
                         else
-                            compute_element_geometry!(ws,coordinates,connectivity[i],offset,
-                                nn,nip,P.dim,edim,grad)
+                            element_geometry = geometry[e]
+                            dh, jac = element_geometry.gradients, element_geometry.jacobians
+                            integration_weights = element_geometry.integration_weights
                         end
-                        dh=_nonlinear_gradients!(ws,P,edim,nn,nip,grad)
                         foreach(v -> fill!(v,0),re)
                         foreach(v -> fill!(v,0),Ke)
                         for k in 1:nip
                             hgp=view(h,:,k)
-                            _nl_base_matrices!(base_matrices,bases,k,h,dh,nn,ws.Jac)
+                            _nl_base_matrices!(base_matrices,bases,k,h,dh,nn,jac)
                             for j in eachindex(testplans)
                                 test_matrices[j]=_nonlinear_operator_at_gp!(tw[j],testplans[j],base_matrices,elem,hgp)
                             end
@@ -433,7 +473,7 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                             s,derivative=_nonlinear_value_jacobian!(ad,pointfun,z)
                             wcoef=W===nothing ? 1.0 : _eval_coefficient_at_gp(W,elem,hgp)
                             wcoef isa Number || throw(ArgumentError("Nonlinear weight must be scalar."))
-                            w=ws.jacDet[k]*weights[k]*wcoef
+                            w = integration_weights[k]*wcoef
                             for j in eachindex(inputs)
                                 arg=inputs[j]
                                 arg isa _NLInput || continue
@@ -558,9 +598,10 @@ Each nonlinear term uses one common quadrature rule for its operators.
 `:auto` uses their shared rule when all agree, otherwise full integration.
 Explicit `gauss` overrides this choice. GLL and ContactGap linearization
 are not supported. An optional `AssemblyCache()` (also named `NonlinearAssemblyCache()`)
-reuses CSC patterns between linear and nonlinear integrations. Pass the
-same object explicitly with `cache=c1`; omit it to disable reuse. Discard
-or empty it after remeshing.
+reuses CSC patterns between linear and nonlinear integrations. Use
+`AssemblyCache(; geometry=true)` to also reuse reference element geometry
+and gradients for each quadrature rule. Pass the same object explicitly with
+`cache=c1`; omit it to disable reuse. Discard or empty it after remeshing.
 
 The caller manages convergence, load increments and boundary conditions;
 use the ordinary `solveField(K, f-r)` for the Newton correction.

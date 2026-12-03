@@ -87,3 +87,68 @@ using ForwardDiff
         end
     end
 end
+
+@testset "Opt-in nonlinear reference geometry cache" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=2, order=2)
+        mat = Material("body")
+        U = Field([mat]; type=:VectorField, dim=2, fieldName=:u)
+        Q = Field([mat]; type=:ScalarField, dim=2, fieldName=:p, reducedOrder=true)
+        u = vectorField(U, "body", [(x,y,z)->0.1*x, (x,y,z)->0.2*y, 0.0])
+        p = scalarField(Q, "body", (x,y,z)->1+x)
+        response = Nonlinear((d,p)->d*(1+p^2))
+        D = Div(U)
+        first_term(p) = D' ⋅ response(D(u), Q(p))
+        form(p) = first_term(p) + Q ⋅ response(D(u), Q(p))
+        cache = NonlinearAssemblyCache(; geometry=true)
+
+        ∫(first_term(p); Ω="body", cache, threads=1)
+        @test length(cache.geometry) == 1
+        volume = only(values(cache.geometry))
+        r, K = ∫(form(p); Ω="body", cache, threads=1)
+        r0, K0 = ∫(form(p); Ω="body", threads=1)
+        @test only(values(cache.geometry)) === volume
+        @test r.a == r0.a
+        @test K.A == K0.A
+
+        # Current fields, coefficients and quadrature may change independently.
+        p2 = 2.0*p
+        for gauss in (:reduced, "Gauss3")
+            r, K = ∫(form(p2); Ω="body", weight=p, gauss, cache, threads=:auto)
+            r0, K0 = ∫(form(p2); Ω="body", weight=p, gauss, threads=1)
+            @test r.a ≈ r0.a
+            @test K.A ≈ K0.A
+        end
+        @test length(cache.geometry) == 3
+
+        # Boundary geometry has tangential gradients and its own metric.
+        face = first_term(p)
+        r, K = ∫(face; Γ="right", cache, threads=1)
+        r0, K0 = ∫(face; Γ="right", threads=1)
+        @test r.a == r0.a
+        @test K.A == K0.A
+        @test length(cache.geometry) == 4
+        L = Grad(Q) ⋅ Grad(Q)
+        @test ∫(L; cache, threads=1).A ≈ ∫(L; threads=1).A
+        @test length(cache.geometry) == 4
+
+        # A coordinate edit with the same connectivity refreshes geometry.
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        i = argmax(view(xyz, 1:3:length(xyz)))
+        xyz_new = xyz[3i-2:3i]
+        xyz_new[1] += 0.05
+        gmsh.model.mesh.setNode(tags[i], xyz_new, Float64[])
+        r, K = ∫(form(p); Ω="body", cache, threads=1)
+        r0, K0 = ∫(form(p); Ω="body", threads=1)
+        @test r.a == r0.a
+        @test K.A == K0.A
+        @test all(batch -> batch !== volume, values(cache.geometry))
+
+        @test empty!(cache) === cache
+        @test isempty(cache.geometry)
+        @test isempty(cache.patterns)
+        r, K = ∫(form(p); Ω="body", cache, threads=1)
+        @test r.a == r0.a
+        @test K.A == K0.A
+    end
+end

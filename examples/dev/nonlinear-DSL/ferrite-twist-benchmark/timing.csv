@@ -1,0 +1,3 @@
+implementation,version,n,order,free_dofs,first_assembly_seconds,warmup_seconds,newton_seconds,assembly_seconds,linear_stage_seconds,extra_residual_preparation_seconds,micro_assembly_seconds,micro_allocated_bytes,accepted_steps,newton_corrections,rejected_steps,max_relative_residual
+LLFEM,1.18.0,2,2,3189,23.46307396888733,4.988545894622803,72.41456699371338,36.570109605789185,26.41270136833191,9.36352252960205,0.141003743,133276664,53,209,0,6.098699686251924e-8
+Ferrite,1.6.0,2,2,3189,0.041737912,0.341368769,27.810963072,12.458882739999993,15.300273103000002,0.0,0.043160098,21260048,53,209,0,6.098698224609448e-8

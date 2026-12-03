@@ -683,11 +683,22 @@ integrals accept the keyword without storing a matrix pattern.
 
 **Omitting `cache` is equivalent to `cache=nothing`.** Create the object once
 outside the iteration, not inside each call. If the mesh or physical-group
-topology changes, use `empty!(c1)` or create a new cache. Coefficient values,
-current solution fields and Gauss rules are evaluated afresh. The cache
+topology changes, use `empty!(c1)` or create a new cache. Coefficient values
+and current solution fields are evaluated afresh. The cache
 is intended for ordinary CSC element assembly, not IJV, GLL or specialized
 ContactGap structures. The previous name `NonlinearAssemblyCache()` is an
 alias of `AssemblyCache()`.
+
+For nonlinear forms on a fixed reference mesh, use
+`c1 = AssemblyCache(; geometry=true)` to also retain the reference Jacobians,
+transformed basis gradients and integration weights. Terms integrated on the
+same mesh entities with the same quadrature share these arrays, including
+across Newton iterations. Different quadrature rules get separate entries.
+The option uses extra memory, proportional to the number of retained elements,
+quadrature points and basis gradients. Linear forms continue to reuse CSC
+patterns. Use `empty!(c1)` to release all entries, especially after remeshing
+or changing physical groups. The nonlinear cache checks coordinates and
+element connectivity before reusing a geometry entry.
 
 ### Manual CSC pattern reuse (`csc_matrix`)
 
