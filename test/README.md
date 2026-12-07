@@ -24,6 +24,13 @@ coupled solving; `test_boundary_conditions.jl` owns the combined coordinate/MPC
 regressions. Eigen constraints are also exercised through `solveEigen` because
 modal reconstruction has a different contract from a static solve.
 
+`test_mechanics_benchmarks.jl` checks the first three axial frequencies of
+a clamped-free rod against the analytical rod solution. It compares the
+first three bending frequencies of a slender plane-stress strip with the
+Euler–Bernoulli beam limit. A finite,
+homogeneous Neo-Hookean deformation checks the residual and tangent action
+against the analytical first Piola traction and its derivative.
+
 `test_energy_material.jl` loads the optional Tensors extension and checks a
 coupled anisotropic law against analytic stress/tangent values, finite
 differences in engineering Green strain, and an affine DSL energy.

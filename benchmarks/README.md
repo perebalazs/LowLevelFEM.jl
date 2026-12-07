@@ -9,13 +9,17 @@ export OPENBLAS_NUM_THREADS=1
 julia --startup-file=no --threads=1 --project=. benchmarks/test-elasticity-patch.jl
 julia --startup-file=no --threads=1 --project=. benchmarks/test-heat-poisson.jl
 julia --startup-file=no --threads=1 --project=. benchmarks/test-nafems-le1.jl
+julia --startup-file=no --threads=1 --project=. benchmarks/test-cook-membrane.jl
+julia --startup-file=no --threads=1 --project=. benchmarks/test-large-displacement-cantilever.jl
 ```
 
 Each command runs one case in a fresh Julia process. If the default Julia
 environment already loads this checkout, you can also run
 `julia test-nafems-le1.jl` from this directory.
 All meshes are generated in memory. The scripts ignore local Gmsh configuration
-and use one Gmsh thread. They require no GUI, mesh downloads or extra packages.
+and use one Gmsh thread. They require no GUI or mesh downloads. The
+large-displacement cantilever requires the optional `ForwardDiff` package
+on the Julia load path.
 
 Each script prints the Julia, LowLevelFEM and Gmsh versions and its numerical
 checks. It exits with code 0 and prints `PASS` when all checks pass. An exceeded
@@ -84,3 +88,39 @@ Julia 1.13.3, LowLevelFEM 1.16.2 (commit `8d732c6b`), Gmsh 4.15.2.
 
 The coarse LE1 mesh happens to be closer to the rounded target in this run.
 These results cover the three models and the specified meshes.
+
+## Cook membrane
+
+The linear plane-stress panel has corners `(0,0)`, `(48,44)`, `(48,60)`
+and `(0,44)`. The left edge is fixed and a uniform upward traction on the
+right edge gives a resultant of 1 for unit thickness. The material has
+`E = 1` and `ν = 1/3`. On 4 × 4, 8 × 8 and 16 × 16 Q2 meshes, the script
+compares the vertical displacement at the loaded-edge midpoint `(48,52)`
+to the published numerical reference **23.9642**. The fine-mesh error must
+be at most **0.6%** and at most **half** the coarse-mesh error.
+[Reference, §4.2](https://research.tees.ac.uk/files/6506418/Evaluation_of_stiffness_matrix_in_the_static_and_dynamic_elasticity_problems.pdf#page=15)
+
+## Large-displacement cantilever
+
+A clamped rectangle with `L/h = 20`, unit thickness and a compressible
+Neo-Hookean material (`ν = 0`) carries an upward dead traction on its
+free edge. The finite-strain weak form is assembled with `Potential`
+on 16 × 2 and 32 × 2 Q2 meshes. The script advances the load to
+`PL²/EI = 2.5` and compares both tip coordinates at four load levels.
+
+The independent reference is the inextensible elastica with a transverse
+dead load. Its rotation satisfies `θ″ + (PL²/EI)cos(θ) = 0` in normalized
+arc length, with zero rotation at the clamp and zero curvature at the
+tip. The reference is integrated by shooting. The fine-mesh tip must be
+within **2% of the beam length** of the elastica tip at all four loads,
+and the two finite-element meshes must agree within **1% of the length**.
+The tolerances account for the difference between the continuum and
+inextensible beam models as well as mesh discretization.
+[Elastica reference, equation (6.29)](https://escholarship.org/content/qt04p1v2q8/qt04p1v2q8.pdf#page=188)
+
+With Julia 1.13.4, LowLevelFEM 1.19.0 and Gmsh 4.15.2, both scripts passed.
+The Cook membrane gave `u_y = 23.94940986` on the 16 × 16 mesh, a 0.062%
+difference from the published value. For the cantilever at `PL²/EI = 2.5`,
+the fine mesh gave `(x/L,y/L) = (0.789717,0.556854)` and the elastica gave
+`(0.790042,0.555659)`. The maximum fine-mesh tip discrepancy across the
+four loads was 0.124% of the length.
