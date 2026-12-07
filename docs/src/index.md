@@ -74,7 +74,7 @@ LowLevelFEM supports two complementary workflows. **Engineering analyses** can s
 - **Matrix-level control:** inspect, combine, transform, and reuse assembled stiffness, mass, damping, capacity, coupling, and load operators; no user-written element loops are required for standard weak-form assembly.
 - **Multifield and mixed problems:** block `SystemMatrix`/`SystemVector` systems for coupled fields, including mixed-order and Taylor–Hood-type formulations using algebraic p/(p−1) reduction without remeshing.
 - **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces; experimental spectral transformations are available for supported line and complete quadrangle elements.
-- **Nonlinear weak forms:** `Nonlinear` responses generate residuals and consistent tangents through automatic differentiation, including coupled and mixed fields. `Gradient` and `Derivative` express constitutive derivatives of scalar energies.
+- **Nonlinear weak forms:** `Nonlinear` assembles residuals and consistent tangents from explicit response laws. `Potential` assembles both from a scalar energy density. Both support coupled and mixed fields.
 - **Nonlinear and evolving operators:** define and update material, geometric, coupling, and load terms at the operator level. HHT, CDM, and FDM expose `modifyA0`, `modifyA1`, `modifyA2` (where applicable), and `modifyRHS` callbacks; consistent tangent/residual pairs can be supplied explicitly.
 - **Efficient sparse assembly:** shared-memory multithreading, direct CSC assembly by default, optional triplet/IJV assembly, and reusable CSC sparsity patterns for repeated matrix construction.
 

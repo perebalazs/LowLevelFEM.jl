@@ -37,6 +37,16 @@ using ForwardDiff
         @test r.a ≈ rr.a
         @test K.A ≈ KK.A
         @test K.A ≈ K.A'
+
+        # Both the value and gradient arguments contribute to the same field.
+        w = ScalarField(T,"body",(x,y,z)->1+x)
+        ψ = Potential((s,g,c) -> c*density(s,g))
+        rp,Kp = ∫(ψ(T(t),B(t),w);cache=AssemblyCache(),threads=:auto)
+        rw,Kw = ∫(B'⋅flux(T(t),B(t)) + T⋅source(T(t),B(t));weight=w,threads=1)
+        @test rp.a ≈ rw.a
+        @test Kp.A ≈ Kw.A
+        @test Potential(abs2)(3.0) == 9.0
+        @test_throws ArgumentError ∫(Potential(s -> [s])(T(t));threads=1)
     end
 end
 

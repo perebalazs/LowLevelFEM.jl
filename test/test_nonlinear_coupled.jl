@@ -29,6 +29,12 @@ using ForwardDiff
         @test vec(r.a) ≈ Kref.A*vcat(vec(u.a),vec(p.a))
         @test K.A ≈ K.A'
 
+        ψ = Potential((e,s) -> dot(e,C*e)/2 + s*(e[1]+e[2]) - β*s^2/2)
+        rp,Kp = ∫(ψ(B(u),Q(p));threads=:auto)
+        @test rp.problems == Kp.problems == [U,Q]
+        @test rp.a ≈ r.a
+        @test Kp.A ≈ Kref.A
+
         # Nonlinear dependence on both fields, repeated arguments for U.
         s=Nonlinear((e,d,p)-> C*e + (p+p^2)*[1.0,1.0,0.0] + 0.2*d^2*e)
         g=Nonlinear((d,p)->d*(1+p))

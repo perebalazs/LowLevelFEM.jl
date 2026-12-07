@@ -33,8 +33,8 @@ lines=['Nagyobb mixed csavarási próba – 2026. december 3.','',
 'Két előmelegítő korrekció után nulláról kezdődik a teljes Newton-idő. A csomagimport, háló/terek felépítése, első összeállítás és a végső pontkiértékelés ezen az időn kívül történik.',
 'A csúcsmemória a teljes folyamat legnagyobb rezidens memóriája /usr/bin/time -v szerint, MiB-ban. Tartalmazza a környezetet, a JIT-fordítást és az eredménykiértékelést is. A Julia allokált bájtjai és a csúcsmemória különböző mérőszámok.',
 'A memória az itt használt futtatható kódokra vonatkozik. Gridap és FEniCSx minden elfogadott állapotot megőriz, az LLFEM és Ferrite mérőkódja csak az aktuális állapotot és a konvergenciatörténetet őrzi.',
-'Az LLFEM geometriai cache-t használ és megtartja a prepare_multifield_system/solveField menetét. Ferrite közös lokális energiahessianból állítja össze a mixed blokkokat, és a bal oldali szabad ismeretleneket koordináta szerint választja ki. Gridap :local móddal fut. FEniCSx UFL/FFCx energiaderiválást és UMFPACK-ot használ.',
-'A részidők kissé eltérő munkát tartalmaznak. LLFEM lineáris idejében a solveField előkészítése is szerepel, Gridap külön méri a külső skálát, FEniCSx a skálát az összeállítási időbe számítja.', '',
+'Az LLFEM geometriai cache-t használ, és a korrekciót a redukált rendszeren oldja meg. Ferrite közös lokális energiahessianból állítja össze a mixed blokkokat, és a bal oldali szabad ismeretleneket koordináta szerint választja ki. Gridap :local móddal fut. FEniCSx UFL/FFCx energiaderiválást és UMFPACK-ot használ.',
+'Az LLFEM lineáris részideje a korrekciókhoz tartozó rendszer-előkészítést is tartalmazza. Gridap külön méri a külső skálát, FEniCSx a skálát az összeállítási időbe számítja.', '',
 'Program | Előmelegített Newton [s] | Összeállítás [s] | Teljes folyamat csúcsmemóriája [MiB]']
 for r in rows:
     lines.append(f"{r['implementation']} {r['version']} | {float(r['newton_seconds']):.2f} | {float(r['assembly_seconds']):.2f} | {r['peak_rss_MiB']:.1f}")

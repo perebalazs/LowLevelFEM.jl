@@ -160,3 +160,40 @@ end
         @test K.A == K0.A
     end
 end
+
+@testset "AssemblyCache refreshes a changed physical group" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=2)
+        P = Field([Material("body")];type=:ScalarField,dim=2,fieldName=:p)
+        p = scalarField(P,"body",(x,y,z)->1+x)
+        right = only(gmsh.model.getEntitiesForPhysicalName("right"))[2]
+        left = only(gmsh.model.getEntitiesForPhysicalName("left"))[2]
+        group = gmsh.model.addPhysicalGroup(1,[right],-1,"moving_edge")
+
+        B = Id(P)+Id(P)
+        forms = (P⋅P, 2*(P⋅P), B'⋅B, Potential(s -> s^2/2)(P(p)))
+        caches = map(_ -> AssemblyCache(), forms)
+        before = map(forms,caches) do form, cache
+            ∫(form;Γ="moving_edge",cache,threads=1)
+            only(cache.patterns)[4]
+        end
+
+        gmsh.model.removePhysicalGroups([(1,group)])
+        gmsh.model.addPhysicalGroup(1,[left],group,"moving_edge")
+
+        for (form,cache,old_pattern) in zip(forms,caches,before)
+            result = ∫(form;Γ="moving_edge",cache,threads=:auto)
+            expected = ∫(form;Γ="moving_edge",threads=1)
+            if result isa Tuple
+                @test first(result).a ≈ first(expected).a
+                @test last(result).A ≈ last(expected).A
+            else
+                @test result.A ≈ expected.A
+            end
+            pattern = only(cache.patterns)[4]
+            @test pattern !== old_pattern
+            ∫(form;Γ="moving_edge",cache,threads=1)
+            @test only(cache.patterns)[4] === pattern
+        end
+    end
+end

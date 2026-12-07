@@ -16,13 +16,14 @@ cold_started=time();f,K,R,_=llfem_forms(u0,p0,0.)
 cold_assembly_seconds=time()-cold_started
 free_dof_count=size(LowLevelFEM.prepare_multifield_system(K,R,support).A,1)
 println("COLD ASSEMBLY ",cold_assembly_seconds);flush(stdout)
-# Warm the public preparation and solve paths as well as deformed-state AD.
+# Warm system preparation, the reduced solve and deformed-state AD.
 warm_started=time()
 let u=copy(u0),p=copy(p0)
     for _ in 1:2
         f,K,R,_=llfem_forms(u,p,.01)
         prep=LowLevelFEM.prepare_multifield_system(K,R,support)
-        du,dp=solveField(K,R;support)
+        Xfree=LowLevelFEM._solve_prepared_system(K,prep)
+        du,dp=LowLevelFEM.reconstruct_multifield_solution(Xfree,prep)
         u,p=u+du,p+dp
     end
 end
@@ -32,6 +33,7 @@ function benchmark_llfem()
     u,p=copy(u0),copy(p0)
     λ,Δλ=0.,1/loadSteps
     loads,iterations,residuals=[0.],Int[],Float64[]
+    # Charge preparation to the linear stage when the iteration takes a correction.
     rejected=0;assembly=0.;preparation=0.;linear_with_preparation=0.
     started=time()
     while λ<1.
@@ -40,14 +42,20 @@ function benchmark_llfem()
         try
             for j in 0:maxiter
                 f,K,R,elapsed=llfem_forms(u,p,trial);assembly+=elapsed
-                began=time();prep=LowLevelFEM.prepare_multifield_system(K,R,support);preparation+=time()-began
+                began=time();prep=LowLevelFEM.prepare_multifield_system(K,R,support);prep_time=time()-began
                 err=norm(prep.B)/max(norm((trial*f).a),1e-12)
-                if err<tol
-                    converged=true;push!(iterations,j);push!(residuals,err);break
+                if err<tol || j==maxiter || !isfinite(err)
+                    preparation+=prep_time
+                    if err<tol
+                        converged=true;push!(iterations,j);push!(residuals,err)
+                    end
+                    break
                 end
-                (j==maxiter || !isfinite(err)) && break
                 j>0 && print(",");print(j+1)
-                began=time();du,dp=solveField(K,R;support);linear_with_preparation+=time()-began
+                began=time()
+                Xfree=LowLevelFEM._solve_prepared_system(K,prep)
+                du,dp=LowLevelFEM.reconstruct_multifield_solution(Xfree,prep)
+                linear_with_preparation+=prep_time+(time()-began)
                 u,p=u+du,p+dp
             end
         catch e

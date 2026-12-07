@@ -1,6 +1,6 @@
 # Nonlinear weak forms. Only the local response is differentiated; the
 # existing field, coefficient and sparse assembly storage stays Float64.
-export Nonlinear, Gradient, Derivative
+export Nonlinear, Potential, Gradient, Derivative
 
 """
     Gradient(ψ, F::AbstractArray)
@@ -63,6 +63,33 @@ struct Nonlinear{F}
     fun::F
 end
 
+"""
+    Potential(ψ)
+
+Wrap a scalar potential density `ψ` for variational assembly with ForwardDiff.
+Pass the current nodal fields through the operators used in the density:
+
+```julia
+using ForwardDiff
+G = Grad(U)
+r, K = ∫(Potential(ψ)(G(u), Q(p)); Ω="body")
+```
+
+The integral assembles the first and second variations of the potential
+as the residual and consistent tangent. Each state operator also supplies
+its test operator. Fields appear in the order of their first occurrence,
+and several operators can act on the same field. One-component operators
+pass scalars. Operators with multiple components pass vectors in DSL order.
+Explicit coefficient arguments are held fixed in both variations.
+
+The density must return a real scalar and accept ForwardDiff dual numbers.
+A call with numerical arguments evaluates the density directly. Use
+[`Nonlinear`](@ref) to assemble an explicitly defined pointwise response.
+"""
+struct Potential{F}
+    fun::F
+end
+
 const _NonlinearField = Union{ScalarField,VectorField,TensorField}
 
 struct _NonlinearArgument{O,F}
@@ -104,6 +131,12 @@ abstract type _NonlinearExpr end
 struct _NonlinearTerm{A,R} <: _NonlinearExpr
     test::A
     response::R
+end
+
+function (law::Potential)(args...)
+    any(a -> a isa _NonlinearArgument, args) ||
+        return law.fun(args...)
+    return _NonlinearTerm(nothing, _NonlinearResponse(law.fun, args))
 end
 
 ⋅(a::Union{OpApplied,MatrixChain}, r::_NonlinearResponse) = _NonlinearTerm(a, r)
@@ -295,6 +328,17 @@ function (f::_NLPointFunction)(x)
     return y
 end
 
+struct _NLPotentialFunction{F,S}
+    fun::F
+    slots::S
+end
+
+function (f::_NLPotentialFunction)(x)
+    value = f.fun(map(s -> _nl_decode(x,s),f.slots)...)
+    value isa Real || throw(ArgumentError("Potential density must return a real scalar."))
+    return value
+end
+
 _nl_slot(a::_NLInput) = length(a.range)==1 ? _NLScalarSlot(first(a.range)) : _NLVectorSlot(a.range)
 _nl_slot(::_NonlinearFixed) = _NLFixedSlot(nothing)
 
@@ -341,7 +385,7 @@ end
 
 function _nonlinear_rule(term,gauss)
     gauss !== :auto && return gauss
-    rules = Any[t.gauss for t in _side_terms(term.test)]
+    rules = term.test === nothing ? Any[] : Any[t.gauss for t in _side_terms(term.test)]
     for arg in term.response.args
         arg isa _NonlinearArgument || continue
         append!(rules,[t.gauss for t in _side_terms(arg.op)])
@@ -376,7 +420,7 @@ end
 # Each nonlinear term may have several test and trial fields, with different
 # component counts but a common reference mesh and integration rule.
 function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
-    tests, groups = _group_side_terms(_side_terms(term.test))
+    from_potential = term.test === nothing
     trials = Problem[]
     fields = _NonlinearField[]
     for arg in term.response.args
@@ -385,6 +429,11 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
         if _nl_index(trials,P)===nothing
             push!(trials,P); push!(fields,arg.field)
         end
+    end
+    tests, groups = if from_potential
+        trials, Vector{_SideTerm}[]
+    else
+        _group_side_terms(_side_terms(term.test))
     end
     P=first(tests)
     for Q in vcat(tests,trials)
@@ -396,23 +445,19 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
         end
     end
     gmsh.model.setCurrent(P.name)
-    dom !== nothing && _check_domain_dim(P,dom)
+    domains=dom===nothing ? [DomainSpec(:Ω,mat.phName) for mat in P.material] : [dom]
+    entity_groups = _AssemblyGroup[domain.name => _check_domain_dim(P,domain) for domain in domains]
     rule=_nonlinear_rule(term,gauss)
     rule === :gll && throw(ArgumentError("GLL quadrature is not implemented for nonlinear forms."))
-    blocks=[_assembly_pattern(cache,Q,S,dom) for S in tests,Q in trials]
+    blocks=[_assembly_pattern(cache,Q,S,dom,entity_groups) for S in tests,Q in trials]
     values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
     residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
     coordinates=dense_node_coordinates(P)
     geometry_cache = cache === nothing ? nothing : cache.geometry
-    domains=dom===nothing ? [DomainSpec(:Ω,mat.phName) for mat in P.material] : [dom]
 
-    for domain in domains
-        _check_domain_dim(P,domain)
+    for (domain, (_, dimTags)) in zip(domains, entity_groups)
         bases=Tuple{Problem,AbstractOp}[]
         testplans=[_prepare_nonlinear_operator(g,S,domain,bases) for (S,g) in zip(tests,groups)]
-        nout=first(testplans).outdim
-        all(t -> t.outdim==nout,testplans) ||
-            throw(DimensionMismatch("Nonlinear test groups must have the same output size."))
         ninput=0
         inputs=map(term.response.args) do arg
             if arg isa _NonlinearArgument
@@ -425,8 +470,17 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                 return _NonlinearFixed(_prepare_coefficient(arg,domain))
             end
         end
+        nout, test_slots = if from_potential
+            # Each operator supplies its own test matrix and Hessian rows.
+            ninput, [(i, arg.trial, arg.range) for (i,arg) in enumerate(inputs) if arg isa _NLInput]
+        else
+            outdim = first(testplans).outdim
+            all(t -> t.outdim == outdim,testplans) ||
+                throw(DimensionMismatch("Nonlinear test groups must have the same output size."))
+            outdim, [(i, i, 1:outdim) for i in eachindex(tests)]
+        end
         W=weight===nothing ? nothing : _prepare_coefficient(weight,domain)
-        for (edim,etag) in gmsh.model.getEntitiesForPhysicalName(domain.name)
+        for (edim,etag) in dimTags
             types,tags,connectivity=gmsh.model.mesh.getElements(edim,etag)
             for i in eachindex(types)
                 et=types[i]
@@ -454,13 +508,14 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                     iw=map(a -> a isa _NLInput ? _nl_operator_workspace(a.plan,nn) : nothing,inputs)
                     tmp=map(a -> a isa _NLInput ? zeros(nout,nn*a.plan.pdim) : nothing, inputs)
                     input_matrices=Vector{Union{Nothing,Matrix{Float64}}}(nothing,length(inputs))
-                    test_matrices=Vector{Matrix{Float64}}(undef,length(tests))
+                    test_matrices=Vector{Matrix{Float64}}(undef,length(testplans))
                     re=[zeros(nn*S.pdim) for S in tests]
                     Ke=[zeros(nn*S.pdim,nn*Q.pdim) for S in tests,Q in trials]
                     ue=[zeros(nn*Q.pdim) for Q in trials]
                     z=zeros(ninput)
                     slots=map(_nl_slot,inputs)
-                    pointfun=_NLPointFunction(term.response.fun,slots,nout)
+                    pointfun = from_potential ? _NLPotentialFunction(term.response.fun,slots) :
+                               _NLPointFunction(term.response.fun,slots,nout)
                     ad=nothing
                     for e in _worker_range(length(tags[i]),workers,worker)
                         elem=tags[i][e]
@@ -508,13 +563,15 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                                 arg isa _NLInput || continue
                                 mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
                             end
-                            for a in eachindex(tests)
-                                Btest=test_matrices[a]
-                                mul!(re[a],transpose(Btest),s,w,1.0)
+                            for (i_test,a,rows) in test_slots
+                                Btest = from_potential ? input_matrices[i_test] : test_matrices[i_test]
+                                response = from_potential ? view(s,rows) : s
+                                mul!(re[a],transpose(Btest),response,w,1.0)
                                 for j in eachindex(inputs)
                                     arg=inputs[j]
                                     arg isa _NLInput || continue
-                                    mul!(Ke[a,arg.trial],transpose(Btest),tmp[j],w,1.0)
+                                    product = from_potential ? view(tmp[j],rows,:) : tmp[j]
+                                    mul!(Ke[a,arg.trial],transpose(Btest),product,w,1.0)
                                 end
                             end
                         end
