@@ -113,19 +113,45 @@ retain only CSC patterns. Pass `cache=c1` explicitly to reuse the same
 object; omitting the keyword means `cache=nothing`. The previous
 `NonlinearAssemblyCache()` name is an alias. Every residual and tangent is
 recomputed from the current material values and solution. Returned matrices
-remain independent. Clear the cache with `empty!(c1)` after remeshing or
-changing the integration topology. Each worker also reuses its local
+remain independent. Physical-group membership changes refresh the affected
+CSC patterns. Clear the cache with `empty!(c1)` after remeshing within the same
+entities. Each worker also reuses its local
 operator matrices, product buffers and ForwardDiff configuration during
 assembly.
 
 The nonlinear DSL supports single-step nodal states, `Ω`/`Γ`, scalar
 weights, a common Gauss rule per nonlinear term and threaded CSC assembly.
 GLL, nonlinear ContactGap linearization, stored Gauss-point history and a
-built-in Newton solver are not included. Energy-based tangents can already
-be obtained by wrapping a ForwardDiff gradient in `Nonlinear`, as shown
-in the development Neo-Hookean example. The user controls the iteration and
+built-in Newton solver are not included. The user controls the iteration and
 load steps; for nonzero prescribed values use homogeneous correction
 conditions after setting the prescribed values in the current solution.
+
+## Assemble from a scalar potential
+
+For a variational formulation, pass the whole scalar density to
+[`Potential`](@ref). For example, a mixed Neo-Hookean density per reference
+volume can use the displacement gradient and pressure as its arguments.
+
+```julia
+using ForwardDiff, LinearAlgebra
+
+function ψ(g, p)
+    F = I + transpose(reshape(g, 3, 3))
+    J = det(F)
+    return μ/2 * (sum(abs2, F)/J^(2/3) - 3) + p*log(J) - p^2/(2κ)
+end
+
+G = Grad(U)
+energy = Potential(ψ)
+r, K = ∫(energy(G(u), Q(p)); Ω="body", cache=c1)
+```
+
+Here `μ` and `κ` are the shear and bulk moduli. The gradient of the density
+provides the stress and pressure residual terms. Its Hessian supplies all
+four tangent blocks. LowLevelFEM obtains the test operators from the state
+arguments. External loads can be assembled separately and applied to the
+residual as above. Use `Nonlinear` for explicitly prescribed response laws,
+including the linearization of a follower load.
 
 ## Kinematics from a displacement field
 

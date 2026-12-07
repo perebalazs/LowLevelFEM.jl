@@ -15,7 +15,9 @@ end
 # Model name, problem dimension, entity dimension/tag, element type, rule.
 const _NonlinearGeometryKey = Tuple{String,Int,Int,Int,Int,String}
 const _NonlinearGeometryCache = Dict{_NonlinearGeometryKey,_NonlinearGeometryBatch}
-const _AssemblyPatterns = Vector{Tuple{Problem,Problem,Union{Nothing,DomainSpec},SparseMatrixCSC{Float64,Int}}}
+const _AssemblyPattern = Tuple{Problem,Problem,Union{Nothing,DomainSpec},
+                               SparseMatrixCSC{Float64,Int},Union{Nothing,_AssemblyGroups}}
+const _AssemblyPatterns = Vector{_AssemblyPattern}
 
 """
     AssemblyCache(; geometry=true)
@@ -34,8 +36,9 @@ The cache is populated on demand, keyed by the trial and test Problems and
 the integration domain. Each assembly starts with zero numerical values;
 returned matrices are independent. Changes to coefficients, solution
 fields and Gauss rules do not invalidate the sparsity pattern. Clear the
-cache with `empty!(c1)` after remeshing or changes to the integration
-topology. Omitting `cache` (or passing `cache=nothing`) disables this
+cache with `empty!(c1)` after remeshing within the same geometric entities.
+Changes to the entities in a physical group refresh the corresponding
+patterns automatically. Omitting `cache` (or passing `cache=nothing`) disables this
 cross-call cache. It cannot be combined with `csc_matrix` or IJV assembly.
 Specialized GLL and ContactGap matrix patterns are not supported. Pure
 load-vector integrals accept the keyword but do not use a matrix pattern.
@@ -57,6 +60,10 @@ end
 AssemblyCache(; geometry::Bool=true) =
     AssemblyCache(_AssemblyPatterns(), geometry ? _NonlinearGeometryCache() : nothing)
 AssemblyCache(patterns) = AssemblyCache(patterns, nothing)
+function AssemblyCache(patterns::AbstractVector, geometry::Union{Nothing,_NonlinearGeometryCache})
+    # Entries supplied without entity lists are rebuilt on first use.
+    return AssemblyCache(_AssemblyPattern[(entry..., nothing) for entry in patterns], geometry)
+end
 const NonlinearAssemblyCache = AssemblyCache
 
 function Base.empty!(c::AssemblyCache)
@@ -66,15 +73,22 @@ function Base.empty!(c::AssemblyCache)
 end
 _assembly_same_domain(a,b) = a === b || (a !== nothing && b !== nothing && a.kind == b.kind && a.name == b.name)
 
-_assembly_pattern(::Nothing, Pu, Ps, dom) = build_csc_pattern(Pu,Ps;domain=dom)
-function _assembly_pattern(cache::AssemblyCache, Pu, Ps, dom)
+_assembly_pattern(::Nothing, Pu, Ps, dom, groups) =
+    build_csc_pattern(Pu,Ps;domain=dom,_entity_groups=groups)
+
+function _assembly_pattern(cache::AssemblyCache, Pu, Ps, dom, groups)
     i = findfirst(e -> e[1] === Pu && e[2] === Ps && _assembly_same_domain(e[3],dom), cache.patterns)
-    if i === nothing
-        K = build_csc_pattern(Pu,Ps;domain=dom)
-        push!(cache.patterns,(Pu,Ps,dom,K))
-        return copy(K)
+    if i !== nothing && cache.patterns[i][5] == groups
+        return copy(cache.patterns[i][4])
     end
-    return copy(cache.patterns[i][4])
+    K = build_csc_pattern(Pu,Ps;domain=dom,_entity_groups=groups)
+    entry = (Pu,Ps,dom,K,groups)
+    if i === nothing
+        push!(cache.patterns,entry)
+    else
+        cache.patterns[i] = entry
+    end
+    return copy(K)
 end
 
 function _check_assembly_cache(cache, assembly, csc_matrix)

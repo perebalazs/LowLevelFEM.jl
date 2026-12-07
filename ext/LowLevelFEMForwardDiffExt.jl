@@ -23,4 +23,15 @@ function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace,f,x)
     return ForwardDiff.DiffResults.value(result),ForwardDiff.DiffResults.jacobian(result)
 end
 
+function LowLevelFEM._nonlinear_ad_workspace(f::LowLevelFEM._NLPotentialFunction, x::AbstractVector)
+    result = ForwardDiff.DiffResults.HessianResult(x)
+    config = ForwardDiff.HessianConfig(f, result, x)
+    return NonlinearADWorkspace(config, result)
+end
+
+function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace, f::LowLevelFEM._NLPotentialFunction, x)
+    result = ForwardDiff.hessian!(ws.result, f, x, ws.config)
+    return ForwardDiff.DiffResults.gradient(result), ForwardDiff.DiffResults.hessian(result)
+end
+
 end

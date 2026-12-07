@@ -483,9 +483,11 @@ function _assemble_compound_block(
 
     if assembly === :csc
         num_threads = resolve_num_threads(threads)
+        gmsh.model.setCurrent(Pu.name)
+        entity_groups = _assembly_groups(Pu, dom)
 
         if csc_matrix === nothing
-            Kcsc = _assembly_pattern(cache, Pu, Ps, dom)
+            Kcsc = _assembly_pattern(cache, Pu, Ps, dom, entity_groups)
         else
             csc_matrix isa SparseMatrixCSC{Float64,Int} || error(
                 "csc_matrix must be SparseMatrixCSC{Float64,Int}; " *
@@ -534,6 +536,7 @@ function _assemble_compound_block(
                     K = Kcsc,
                     node_coordinates = coordinates,
                     _nzval_buffers = nzval_buffers,
+                    _entity_groups = entity_groups,
                     element_chunk_size = element_chunk_size
                 )
 

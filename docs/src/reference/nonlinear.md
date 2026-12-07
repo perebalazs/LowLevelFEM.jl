@@ -13,6 +13,7 @@ are documented separately.
 
 ```@docs
 Nonlinear
+Potential
 Gradient
 Derivative
 ```
@@ -21,6 +22,9 @@ See the [nonlinear DSL tutorial](../tutorials/nonlinear-large-deformation.md)
 for a complete Newton iteration using the existing linear solver. The shared
 [`AssemblyCache`](@ref) supports both
 linear and nonlinear forms; `NonlinearAssemblyCache()` remains an alias.
+
+`Potential(ψ)` takes a scalar density and assembles its first and second
+variations together. See the [mixed potential example](../tutorials/nonlinear-large-deformation.md#assemble-from-a-scalar-potential).
 
 The scalar energy determines the constitutive derivatives. For a
 deformation-gradient matrix `F` and pressure `p`, write

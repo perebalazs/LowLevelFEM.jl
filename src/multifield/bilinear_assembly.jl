@@ -596,6 +596,20 @@ function assemble_element_matrix_with_geometry!(
     return nothing
 end
 
+const _AssemblyGroup = Pair{String,Vector{Tuple{Cint,Cint}}}
+const _AssemblyGroups = Vector{_AssemblyGroup}
+
+function _assembly_groups(P, domain)
+    if domain === nothing
+        return _AssemblyGroup[mat.phName => gmsh.model.getEntitiesForPhysicalName(mat.phName)
+                              for mat in P.material]
+    elseif domain isa DomainSpec || domain isa AbstractString
+        name = domain isa DomainSpec ? domain.name : String(domain)
+        return [name => gmsh.model.getEntitiesForPhysicalName(name)]
+    end
+    throw(ArgumentError("Expected an integration domain specified by Ω= or Γ=, or a physical group name."))
+end
+
 """
     build_csc_pattern(Pu::Problem, Ps::Problem; domain=nothing, Ω=nothing, Γ=nothing)
 
@@ -630,7 +644,8 @@ function build_csc_pattern(
     Ps::Problem;
     domain=nothing,
     Ω=nothing,
-    Γ=nothing
+    Γ=nothing,
+    _entity_groups=nothing
 )
     @assert Pu.name == Ps.name "Both problems must refer to the same gmsh model/mesh."
     @assert Pu.dim == Ps.dim "Both problems must have the same spatial dimension."
@@ -657,25 +672,9 @@ function build_csc_pattern(
     # duplicate removal keeps temporary storage much smaller than DoF-level I/J.
     row_nodes_by_col_node = [Int[] for _ in 1:ncol_nodes]
 
-    phNames = String[]
-    domkind = nothing
-
-    if domain === nothing
-        phNames = [mat.phName for mat in Pu.material]
-    elseif domain isa DomainSpec
-        phNames = [domain.name]
-        domkind = domain.kind
-    elseif domain isa AbstractString
-        phNames = [String(domain)]
-    else
-        error(
-            "build_csc_pattern: unsupported domain type $(typeof(domain)). " *
-            "Expected nothing, DomainSpec or String."
-        )
-    end
-
-    for phName in phNames
-        dimTags = gmsh.model.getEntitiesForPhysicalName(phName)
+    domkind = domain isa DomainSpec ? domain.kind : nothing
+    entity_groups = _entity_groups === nothing ? _assembly_groups(Pu, domain) : _entity_groups
+    for (phName, dimTags) in entity_groups
         isempty(dimTags) && error("build_csc_pattern: physical group \"$phName\" not found.")
 
         for (edim, etag) in dimTags
@@ -1232,6 +1231,7 @@ function assemble_operator(
     K=nothing,
     node_coordinates=nothing,
     _nzval_buffers=nothing,
+    _entity_groups=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto)
 
     gauss === :gll && error(
@@ -1426,6 +1426,7 @@ function assemble_operator(
         Kcsc = nothing
         coordinates = nothing
         nzval_buffers = nothing
+        entity_groups = _entity_groups === nothing ? _assembly_groups(Pu, domain) : _entity_groups
 
         if direct_csc
             I === nothing ||
@@ -1436,7 +1437,7 @@ function assemble_operator(
                 error("assemble_operator: V must be nothing for assembly=:csc.")
 
             if K === nothing
-                Kcsc = build_csc_pattern(Pu, Ps; domain=domain)
+                Kcsc = build_csc_pattern(Pu, Ps; domain=domain, _entity_groups=entity_groups)
             else
                 K isa SparseMatrixCSC{Float64,Int} || error(
                     "assemble_operator: assembly=:csc requires " *
@@ -1520,27 +1521,10 @@ function assemble_operator(
         dim = Pu.dim
    
         # ------------------------------------------------------------
-        # Domain/material selection FIX
+        # Domain/material selection
         # ------------------------------------------------------------
-        phNames = String[]
-        domkind = nothing
-   
-        if domain === nothing
-            # original behavior: loop over all materials (each has phName)
-            phNames = [mat.phName for mat in Pu.material]
-        elseif domain isa DomainSpec
-            phNames = [domain.name]
-            domkind = domain.kind   # :Ω or :Γ
-        elseif domain isa AbstractString
-            # (optional) accept plain String domain too
-            phNames = [String(domain)]
-            domkind = nothing
-        else
-            error("assemble_operator: unsupported domain type $(typeof(domain)). Expected nothing, DomainSpec or String.")
-        end
-   
-        # loop physical groups
-        for phName in phNames
+        domkind = domain isa DomainSpec ? domain.kind : nothing
+        for (phName, dimTags) in entity_groups
             dom_here =
                 domain === nothing ? DomainSpec(:Ω, phName) :
                 domain isa DomainSpec ? domain :
@@ -1557,8 +1541,6 @@ function assemble_operator(
             end
             
             Wprep = weight === nothing ? nothing : _prepare_coefficient(weight, dom_here)
-   
-            dimTags = gmsh.model.getEntitiesForPhysicalName(phName)
    
             isempty(dimTags) && error("assemble_operator: physical group \"$phName\" not found.")
    

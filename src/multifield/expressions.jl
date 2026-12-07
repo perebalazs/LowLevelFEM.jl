@@ -617,6 +617,13 @@ function _check_domain_dim(problem, dom::DomainSpec)
 
     end
 
+    return dimTags
+end
+
+function _bilinear_entity_groups(P, dom, cache)
+    dom === nothing && cache === nothing && return nothing
+    gmsh.model.setCurrent(P.name)
+    return dom === nothing ? _assembly_groups(P, dom) : [dom.name => _check_domain_dim(P, dom)]
 end
 
 # ------------------------------------------------------------
@@ -629,15 +636,12 @@ function _assemble(
 
     Pu = term.term.a.P
 
-    if dom !== nothing
-        gmsh.model.setCurrent(Pu.name)
-        _check_domain_dim(Pu, dom)
-    end
+    entity_groups = _bilinear_entity_groups(Pu, dom, cache)
 
     coef = term.term.coef
     _check_cache_operators(cache,term.term.a.op,term.term.b.op)
     Kbuffer = cache === nothing ? nothing :
-        _assembly_pattern(cache,term.term.a.P,term.term.b.P,dom)
+        _assembly_pattern(cache,term.term.a.P,term.term.b.P,dom,entity_groups)
 
     K = assemble_operator(
         term.term.a.P,
@@ -650,7 +654,8 @@ function _assemble(
         gauss=gauss,
         assembly = assembly === :csc ? :csc : :matrix,
         threads=threads,
-        K=Kbuffer
+        K=Kbuffer,
+        _entity_groups=entity_groups
     )
 
     assembly === :csc && dropzeros!(K.A)
@@ -905,10 +910,7 @@ function ∫(t::BilinearTerm;
 
     Pu = t.a.P
 
-    if dom !== nothing
-        gmsh.model.setCurrent(Pu.name)
-        _check_domain_dim(Pu, dom)
-    end
+    entity_groups = _bilinear_entity_groups(dom === nothing ? t.b.P : Pu, dom, cache)
 
     if gauss === :gll
         cache === nothing || throw(ArgumentError("GLL quadrature does not support AssemblyCache."))
@@ -942,7 +944,7 @@ function ∫(t::BilinearTerm;
         )
     end
 
-    Kbuffer = cache === nothing ? csc_matrix : _assembly_pattern(cache,t.b.P,t.a.P,dom)
+    Kbuffer = cache === nothing ? csc_matrix : _assembly_pattern(cache,t.b.P,t.a.P,dom,entity_groups)
 
     K = if updateFrom === nothing
         assemble_operator(
@@ -957,6 +959,7 @@ function ∫(t::BilinearTerm;
             assembly = assembly === :csc ? :csc : :matrix,
             threads=threads,
             K=Kbuffer,
+            _entity_groups=entity_groups,
             element_chunk_size=element_chunk_size
         )
     else
@@ -972,6 +975,7 @@ function ∫(t::BilinearTerm;
             assembly = assembly === :csc ? :csc : :matrix,
             threads=threads,
             K=Kbuffer,
+            _entity_groups=entity_groups,
             element_chunk_size=element_chunk_size,
             updateFrom=updateFrom
         )

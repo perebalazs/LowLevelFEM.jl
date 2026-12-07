@@ -92,6 +92,7 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `MPC` | [Reference](boundary-conditions.md) |
 | `Material` | [Reference](preprocessing.md) |
 | `MultiPointConstraint` | [Reference](boundary-conditions.md) |
+| `Potential` | [Reference](nonlinear.md) |
 | `Problem` | [Reference](preprocessing.md) |
 | `ScalarField` | [Reference](fields.md) |
 | `SurfaceDiv` | [Reference](multifield.md) |
