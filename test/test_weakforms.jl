@@ -144,6 +144,33 @@ end
     end
 end
 
+@testset "Bilinear sums preserve test and trial operators" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=1, order=1)
+        mat = Material("body")
+        P = Field([mat]; type=:ScalarField, dim=2, fieldName=:p)
+        U = Field([mat]; type=:VectorField, dim=2, fieldName=:u)
+        C = [1.0 0.0 0.5 0.0; 0.0 2.0 0.0 -0.5]
+        a = Grad(P) ⋅ C ⋅ Grad(U)
+        b = P ⋅ Div(U)
+        w = ScalarField(P, "body", (x, y, z) -> 1 + x)
+        Ka = ∫(a; Ω="body", weight=w)
+        Kb = ∫(b; Ω="body", weight=w)
+
+        for assembly in (:csc, :ijv)
+            K = ∫(a + b; Ω="body", weight=w, assembly)
+            @test K.test_model === P
+            @test K.model === U
+            @test K.A ≈ Ka.A + Kb.A atol=1e-12
+        end
+
+        cache = AssemblyCache()
+        @test ∫(a + 2.0*b; Ω="body", weight=w, cache).A ≈ Ka.A + 2.0*Kb.A atol=1e-12
+        @test ∫(a - b; Ω="body", weight=w, cache).A ≈ Ka.A - Kb.A atol=1e-12
+        @test length(cache.patterns) == 1
+    end
+end
+
 @testset "CSC reuse rejects incomplete vector component patterns" begin
     with_test_gmsh() do
         structured_rect_mesh(nx=2, ny=1, order=1)

@@ -634,33 +634,17 @@ function _assemble(
     term::WeakTerm{BilinearTerm}, dom, weight=nothing, gauss=:full,
     threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
-    Pu = term.term.a.P
+    Ω = dom !== nothing && dom.kind === :Ω ? dom.name : nothing
+    Γ = dom !== nothing && dom.kind === :Γ ? dom.name : nothing
+    term_weight = if isone(term.coef)
+        weight
+    elseif weight === nothing
+        term.coef
+    else
+        term.coef * weight
+    end
 
-    entity_groups = _bilinear_entity_groups(Pu, dom, cache)
-
-    coef = term.term.coef
-    _check_cache_operators(cache,term.term.a.op,term.term.b.op)
-    Kbuffer = cache === nothing ? nothing :
-        _assembly_pattern(cache,term.term.a.P,term.term.b.P,dom,entity_groups)
-
-    K = assemble_operator(
-        term.term.a.P,
-        term.term.a.op,
-        term.term.b.P,
-        term.term.b.op,
-        coefficient=coef, #isa AbstractMatrix ? 1.0 : coef,
-        weight=weight, #coef isa AbstractMatrix ? coef : nothing,
-        domain=dom,
-        gauss=gauss,
-        assembly = assembly === :csc ? :csc : :matrix,
-        threads=threads,
-        K=Kbuffer,
-        _entity_groups=entity_groups
-    )
-
-    assembly === :csc && dropzeros!(K.A)
-    return K
-
+    return ∫(term.term; Ω, Γ, weight=term_weight, gauss, threads, assembly, cache)
 end
 
 function _assemble(
