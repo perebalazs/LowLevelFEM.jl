@@ -164,8 +164,8 @@ if _PRECOMPILE_NEW
                 solveField(Kblock_pc, Fblock_pc; support=support_block_pc)
             end
 
-            # Generalized eigenproblem, using the built-in direct backend. Optional
-            # ARPACK/iterative/AD extensions are not dependencies of this workload.
+            # Direct eigenproblem and a short HHT solve share the same line mesh.
+            # Optional ARPACK/iterative/AD extensions are not required here.
             line_mesh(n=2, order=1)
             @compile_workload begin
                 P_pc = Field([Material("body")], type=:ScalarField, dim=1, fieldName=:p)
@@ -179,6 +179,10 @@ if _PRECOMPILE_NEW
                         support=support_pc, normalize=:mass)
                 eigenValue(modes_pc)
                 eigenVector(modes_pc)
+
+                z_pc = scalarField(P_pc, "body", 0.0)
+                u0_pc = scalarField(P_pc, "body", (x, y, z) -> x)
+                HHT(K_pc, M_pc, z_pc, u0_pc, z_pc, 3, 0.01; support=support_pc)
             end
 
             # Two one-element patches exercise closest-point search, frozen-geometry

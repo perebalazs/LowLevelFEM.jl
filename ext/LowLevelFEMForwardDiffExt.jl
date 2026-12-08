@@ -2,6 +2,7 @@ module LowLevelFEMForwardDiffExt
 
 using LowLevelFEM
 import ForwardDiff
+using PrecompileTools: @setup_workload, @compile_workload
 
 LowLevelFEM.Gradient(ψ, F::AbstractArray{<:Real}) = ForwardDiff.gradient(ψ, F)
 LowLevelFEM.Derivative(ψ, p::Real) = ForwardDiff.derivative(ψ, p)
@@ -32,6 +33,31 @@ end
 function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace, f::LowLevelFEM._NLPotentialFunction, x)
     result = ForwardDiff.hessian!(ws.result, f, x, ws.config)
     return ForwardDiff.DiffResults.gradient(result), ForwardDiff.DiffResults.hessian(result)
+end
+
+if LowLevelFEM._PRECOMPILE_NEW
+    @setup_workload begin
+        if gmsh.isInitialized() == 0
+            gmsh.initialize()
+            try
+                gmsh.option.setNumber("General.Terminal", 0)
+                structured_box_mesh(n=1, order=2)
+                mat = Material("body")
+                U = Field([mat]; type=:VectorField, dim=3, fieldName=:u)
+                Q = Field([mat]; type=:ScalarField, dim=3, fieldName=:p, reducedOrder=true)
+                u = vectorField(U, "body", [0.0, 0.0, 0.0])
+                p = scalarField(Q, "body", 0.0)
+                cache = AssemblyCache()
+                @compile_workload begin
+                    # A quadratic mixed density exercises the four tangent blocks.
+                    energy = Potential((g, p) -> sum(abs2, g)/2 + p*(g[1]+g[5]+g[9]) - p^2/2)
+                    ∫(energy(Grad(U)(u), Q(p)); Ω="body", cache, threads=1)
+                end
+            finally
+                gmsh.finalize()
+            end
+        end
+    end
 end
 
 end
