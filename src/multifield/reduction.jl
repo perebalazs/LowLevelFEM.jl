@@ -259,12 +259,6 @@ function _base_reduction(
     )
 
     if P.basis === :spectral
-        P.reducedOrder &&
-            error(
-                "Approximation: basis=:spectral combined with " *
-                "reducedOrder=true is not yet implemented."
-            )
-
         isempty(mpcs) ||
             error(
                 "Approximation: spectral basis combined with MPCs " *

@@ -82,3 +82,29 @@ A spektrális tesztek harmad- és negyedfokú 1D/2D elemeket, globális `T/R` tr
 
 - A GLL-mintavétel a teljes tenzorszorzat-elemekre és konform, egyező fokú peremtranszferre terjed ki. A mintavételi rendet a tárolt elemazonosítókhoz tartozó aktív háló adja meg.
 - A következő szakasz a `basis=:spectral` és a `reducedOrder=true` összekapcsolása. A Q2/Q1 és Q3/Q2 feladatoknál a külön próbafüggvénybázis mellett a magasabb rendű integrálási szabályt és a kisebb rendű mezőnek ebben a szabályban történő kiértékelését kell együtt vizsgálni.
+
+## 4. szakasz · Vegyes rendű SEM
+
+- A `SEM` ág az `abe50fc0` commitról, tiszta munkafáról indult.
+- A kisebb rendű mezőhöz a `Tₑ` a `p-1` fokú GLL-értékeket a `p` fokú Gmsh-csomópontokba interpolálja, az `Rₑ` a `p` fokú interpolánst a kisebb rendű GLL-pontokban értékeli ki. A meglévő CSC-összeállítás téglalap alakú globális transzformációkat épít. A `reductionMatrices` a Lagrange-redukciót adja, a spektrális transzformáció a `spectralTransformation` hívással érhető el.
+- A kisebb rendű GLL-rács közös pontjait a hordozó csúcs, él vagy lap csúcsazonosítói és a helyi rácsindexből képzett egész súlyok azonosítják. Az él megfordítása és a lap tengelycseréje ugyanúgy rendezi át a csúcsokat és a súlyokat. A fizikai pontokat az eredeti isoparametrikus leképezés adja.
+- A meglévő gyenge alak összeállító a `p+1` pontú GLL-szabályt használja referenciatengelyenként. Mindkét mező és a GLL-anyagállapot ugyanott értékelődik ki. A multifield megoldó a transzformációval a kisebb rendű térre vetíti a reziduumot és a tangenst. A kisebb rendű tér GLL-bázisa ennél a szabálynál általában nem kollokált, ezért a hozzá tartozó tömegmátrixnak lehetnek diagonálison kívüli elemei.
+
+### Módosított fájlok
+
+- `src/spectral.jl` – a kisebb rendű lokális interpoláció, a globális számozás és a gyorsítótárazott spektrális metaadat.
+- `src/general/materials_and_problems.jl`, `src/multifield/reduction.jl` – a spektrális fokszámcsökkentés bekötése a mezőkonstruktorba és a meglévő multifield transzformációba.
+- `test/test_spectral_mixed_order.jl`, `test/runtests.jl` – 1D patch-teszt, forgatott és görbült hexaéderek, polinomreprodukció, vegyes tömeg- és peremmátrixok, a GLL-együtthatók közvetlen használata és vegyes hiperelasztikus feladatok.
+- `docs/src/reference/solution.md` – minimális Q3/Q2 meződefiníció és a közös integrálási rend leírása.
+
+### Ellenőrzés
+
+- Célzott futás Julia 1.13.4-en, két Julia-szállal és `-O0` beállítással. 56/56 sikeres, ebből 12 transzformációs, 26 vegyes rendű kvadratúra- és 18 hiperelasztikus ellenőrzés.
+- A vegyes hiperelasztikus próbák 2D-ben Q2/Q1 és Q3/Q2, 3D-ben Q2/Q1 mezőpárt használnak. A `Potential` tangense egyezik a reziduum centrális differenciájával. A meglévő `solveField` a pontos affin elmozduláshoz és konstans nyomáshoz konvergál. A kényszerezett, redukált rendszer reziduumának normája `1e-11` alatt marad.
+- A teljes `test/runtests.jl` regresszió ugyanebben a Julia-környezetben 16 126/16 126 ellenőrzésen ment át. A tesztösszesítő ideje 6 perc 34 másodperc.
+- `git diff --check`: sikeres.
+
+### Fennmaradó kérdések és következő lépés
+
+- A spektrális fokszámcsökkentés legalább másodfokú, egyenletes rendű, konform és teljes tenzorszorzat-hálóra vonatkozik. A konformitás a közös éleken és lapokon megfelelő közös Gmsh-csomópontokat és konzisztens geometriai leképezést feltételez.
+- Az 5. szakaszban a spektrális transzformációt a meglévő koordinátarendszer- és kényszertranszformációkkal kell összehangolni. Külön ellenőrzendő az MPC és a periodikus peremfeltétel admisszibilis altere, a remote terhek leképezése, valamint a sajátérték- és a tranziens megoldók tömeg-, csillapítás- és merevségtranszformációja.

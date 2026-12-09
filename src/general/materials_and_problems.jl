@@ -430,7 +430,9 @@ materials. It serves as the central object for operator-based formulations.
 
   If `true`, the active approximation order is reduced from `p` to `p - 1`,
   while assembly and field storage remain on the original order-`p` mesh.
-  This option is independent of the solver basis. Default: `false`.
+  With the spectral basis, the reduced space uses degree-`p - 1` GLL
+  interpolation and the default weak-form quadrature follows the mesh order.
+  Default: `false`.
 - `basis::Symbol`
 
   Solver-space basis. Currently `:lagrange` and `:spectral` are supported.
@@ -587,12 +589,6 @@ struct Problem
                 "Problem: basis must be :lagrange or :spectral."
             )
 
-        basis === :spectral && reducedOrder &&
-            error(
-                "Problem: basis=:spectral combined with reducedOrder=true " *
-                "is part of the intended API but is not yet implemented."
-            )
-        
         pdim = 3
         dim0 = dim
 
@@ -756,12 +752,6 @@ function _initialize_approximation_data!(P::Problem)
     P.type === :dummy && return P.approximation
 
     if P.basis === :spectral
-        P.reducedOrder &&
-            error(
-                "Problem: basis=:spectral combined with reducedOrder=true " *
-                "is not yet implemented."
-            )
-
         if isdefined(@__MODULE__, :_initialize_spectral_approximation!)
             getfield(@__MODULE__, :_initialize_spectral_approximation!)(P)
         end

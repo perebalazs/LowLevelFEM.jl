@@ -122,6 +122,30 @@ rule is exact through degree `2p-1` per reference axis. For highly varying
 coefficients, curved geometry or nonlinear responses, compare against a
 higher-order rule when quadrature accuracy matters.
 
+### Mixed-order spectral fields
+
+On a complete tensor-product mesh of degree `p ≥ 2`, combine
+`basis=:spectral` and `reducedOrder=true` to give a field its own
+degree-`p-1` GLL interpolation basis. For a Q3/Q2 formulation, define the
+displacement and pressure fields as follows. Changing the mesh order to
+two gives Q2/Q1.
+
+```julia
+structured_rect_mesh(n=2, order=3)
+mat = Material("body")
+U = Field([mat]; type=:VectorField, dim=2, fieldName=:u, basis=:spectral)
+P = Field([mat]; type=:ScalarField, dim=2, fieldName=:p, basis=:spectral,
+          reducedOrder=true)
+```
+
+Both fields use the original degree-`p` geometry and global nodal storage.
+The default weak-form integrals use the same `p+1` GLL points per axis for
+both fields, including in coupled `Nonlinear` and `Potential` terms. The
+lower-order basis is generally noncollocated on this quadrature, so its
+transformed mass matrix can have off-diagonal entries. Elementwise material
+fields also use the mesh-order GLL points. `spectralTransformation(P;
+details=true).order` reports the pressure interpolation degree `p-1`.
+
 ### GLL material fields
 
 Elementwise `ScalarField`, `VectorField` and `TensorField` constructors on a

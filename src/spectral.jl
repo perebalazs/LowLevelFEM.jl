@@ -2029,7 +2029,7 @@ function _sem_hex_type_data(element_type::Integer)
     return (; p, nFem, nSem=nFem, ξGLL, wGLL, localGLL, grid_to_fem, Te, Re)
 end
 
-function _sem_collect_3d_hex_elements(P::Problem)
+function _sem_collect_tensor_elements(P::Problem, element_data)
     gmsh.model.setCurrent(P.name)
     node_tags, coords, _ = gmsh.model.mesh.getNodes()
     _sem_check_global_numbering(P, node_tags)
@@ -2042,13 +2042,13 @@ function _sem_collect_3d_hex_elements(P::Problem)
     orders = Set{Int}()
     for mat in P.material
         for (dim, entity) in gmsh.model.getEntitiesForPhysicalName(mat.phName)
-            dim == 3 || continue
+            dim == P.dim || continue
             types, tags, connectivity = gmsh.model.mesh.getElements(dim, entity)
             for i in eachindex(types)
                 isempty(tags[i]) && continue
                 et = Int(types[i])
                 cache = get!(type_cache, et) do
-                    _sem_hex_type_data(et)
+                    element_data(et)
                 end
                 push!(orders, cache.p)
                 for (e, tag) in enumerate(tags[i])
@@ -2061,9 +2061,14 @@ function _sem_collect_3d_hex_elements(P::Problem)
             end
         end
     end
-    isempty(elements) && error("spectralTransformation: no 3D hexahedral domain elements found.")
+    isempty(elements) && error("spectralTransformation: no tensor-product domain elements found.")
     length(orders) == 1 || error("spectralTransformation: homogeneous polynomial order is required, found $(sort!(collect(orders))).")
-    return (; elements, type_cache, coordinates, order=only(orders))
+    return (; elements, type_cache, coordinates)
+end
+
+function _sem_coordinate_tolerance(coords)
+    span = maximum(maximum(coords; dims=2) .- minimum(coords; dims=2))
+    return max(1e-10 * span, 64eps(Float64) * maximum(abs, coords))
 end
 
 """
@@ -2080,8 +2085,7 @@ function _sem_number_spectral_nodes_3d(P::Problem, data)
     connectivity = Vector{Vector{Int}}(undef, length(data.elements))
     coordinates = Matrix{Float64}(undef, P.non, 3)
     coords = data.coordinates
-    span = maximum(maximum(coords; dims=2) .- minimum(coords; dims=2))
-    tolerance = max(1e-10 * span, 64eps(Float64) * maximum(abs, coords))
+    tolerance = _sem_coordinate_tolerance(coords)
     count = 0
 
     for (e, elem) in enumerate(data.elements)
@@ -2109,6 +2113,79 @@ end
 
 
 # =============================================================================
+# Reduced-order spectral basis on the original high-order mesh
+# =============================================================================
+
+function _sem_reduced_type_data(element_type)
+    (; dim, p, nn, fem_to_grid) = _sem_grid_data(element_type)
+    p > 1 || throw(ArgumentError("Reduced spectral fields require mesh order greater than one."))
+    q = p - 1
+    ξGLL, wGLL = _sem_gll(q)
+    grid = range(-1.0, 1.0; length=p+1)
+    to_fem = _sem_lagrange_matrix(ξGLL, grid)
+    to_gll = _sem_lagrange_matrix(grid, ξGLL)
+    Te = _sem_tensor_interpolant(to_fem, dim)[fem_to_grid, :]
+    Re = _sem_tensor_interpolant(to_gll, dim)[:, fem_to_grid]
+    points, _ = _sem_tensor_gll(ξGLL, wGLL, dim)
+    localGLL = permutedims(reshape(points, 3, :))[:, 1:dim]
+
+    # Assign integer corner weights from the rank of each GLL point along
+    # every axis. These weights encode the point's index on its edge or face;
+    # cube symmetries permute the corners and their weights together.
+    corners = CartesianIndices(ntuple(_ -> 2, dim))
+    high_grid = LinearIndices(ntuple(_ -> p+1, dim))
+    grid_to_fem = invperm(fem_to_grid)
+    low_grid = CartesianIndices(ntuple(_ -> q+1, dim))
+    stencils = map(vec(collect(low_grid))) do index
+        stencil = Tuple{Int,Int}[]
+        all(i -> 1 < i < q+1, Tuple(index)) && return stencil
+        for corner in corners
+            weight = prod(d -> corner[d] == 1 ? q+1-index[d] : index[d]-1, 1:dim)
+            iszero(weight) && continue
+            vertex = high_grid[ntuple(d -> corner[d] == 1 ? 1 : p+1, dim)...]
+            push!(stencil, (grid_to_fem[vertex], weight))
+        end
+        return stencil
+    end
+    return (; p, nFem=nn, nSem=length(low_grid), ξGLL, wGLL, localGLL, Te, Re, stencils)
+end
+
+function _sem_number_reduced_nodes(P::Problem, data)
+    ids = Dict{NTuple{4,Tuple{UInt64,Int}},Int}()
+    connectivity = Vector{Vector{Int}}(undef, length(data.elements))
+    coordinates = Matrix{Float64}(undef, P.non, 3)
+    tolerance = _sem_coordinate_tolerance(data.coordinates)
+    count = 0
+
+    for (e, elem) in enumerate(data.elements)
+        cache = data.type_cache[elem.et]
+        positions = data.coordinates[:, elem.nodes] * transpose(cache.Re)
+        conn = Vector{Int}(undef, cache.nSem)
+        for (q, stencil) in enumerate(cache.stencils)
+            # Cell interiors are local. Shared keys refer only to vertices
+            # on the vertex, edge or face supporting this sample.
+            id = if isempty(stencil)
+                count + 1
+            else
+                weighted_tags = sort!([(elem.nodes[a], weight) for (a, weight) in stencil])
+                key = ntuple(i -> i <= length(weighted_tags) ? weighted_tags[i] : (UInt64(0), 0), 4)
+                get!(ids, key, count + 1)
+            end
+            point = view(positions, :, q)
+            if id > count
+                count = id
+                coordinates[id, :] .= point
+            elseif !isapprox(view(coordinates, id, :), point; atol=tolerance, rtol=0)
+                error("spectralTransformation: inconsistent geometry at a shared reduced GLL point on element $(elem.tag).")
+            end
+            conn[q] = id
+        end
+        connectivity[e] = conn
+    end
+    return (; connectivity, coordinates=coordinates[1:count, :], count)
+end
+
+# =============================================================================
 # Cached spectral approximation data
 # =============================================================================
 
@@ -2134,7 +2211,11 @@ struct SpectralData
 end
 
 function _sem_prepare_spectral_mesh(P::Problem)
-    if P.dim == 1
+    if P.reducedOrder
+        data = _sem_collect_tensor_elements(P, _sem_reduced_type_data)
+        return data, _sem_number_reduced_nodes(P, data)
+
+    elseif P.dim == 1
         data = _sem_collect_1d_elements(P)
         numbered = _sem_number_spectral_nodes_1d(
             data.elements,
@@ -2153,7 +2234,7 @@ function _sem_prepare_spectral_mesh(P::Problem)
         return data, numbered
 
     elseif P.dim == 3
-        data = _sem_collect_3d_hex_elements(P)
+        data = _sem_collect_tensor_elements(P, _sem_hex_type_data)
         return data, _sem_number_spectral_nodes_3d(P, data)
 
     else
@@ -2184,12 +2265,6 @@ function _build_spectral_approximation(
     P::Problem;
     check::Bool=false
 )
-    P.reducedOrder &&
-        error(
-            "spectralTransformation: basis=:spectral combined with " *
-            "reducedOrder=true is not yet implemented."
-        )
-
     data, numbered = _sem_prepare_spectral_mesh(P)
     T, R = _sem_transformation_matrices(P, data, numbered)
 
@@ -2219,7 +2294,7 @@ function _build_spectral_approximation(
 
     spectral_data = SpectralData(
         P.dim,
-        data.order,
+        length(first_cache.ξGLL) - 1,
         copy(first_cache.ξGLL),
         copy(first_cache.wGLL),
         local_gll,
@@ -2314,15 +2389,15 @@ The transformation matrices are assembled directly in CSC format; no global
 - 1D `Line` and complete tensor-product 2D `Quadrangle` and 3D `Hexahedron`
   elements are supported,
 - all domain elements must have the same polynomial order,
-- `basis=:spectral, reducedOrder=true` is reserved by the API but not yet
-  implemented,
+- `reducedOrder=true` requires mesh order at least two and uses the next lower
+  GLL interpolation order on the original mesh,
 - spectral basis combined with MPCs is not yet implemented by the solver.
 
 # Keyword arguments
 
 - `details=false`: return only `(T, R)`.
 - `details=true`: return a named tuple with cached transformation and spectral
-  mesh information.
+  mesh information. `order` is the interpolation degree of this field.
 - `check=false`: if `true`, verify `R*T ≈ I`.
 
 Calling `spectralTransformation` on a non-spectral `Problem` remains supported
@@ -2444,6 +2519,8 @@ function _sem_grid_data(et)
     return (; dim, p, nn, fem_to_grid=_sem_reference_permutation(name, dim, p, nn, coordinates))
 end
 
+_sem_tensor_interpolant(B, dim) = dim == 1 ? B : dim == 2 ? kron(B, B) : kron(B, B, B)
+
 function _sem_sample_matrix(et, sampling)
     (; dim, p, fem_to_grid) = _sem_grid_data(et)
     dim == 0 && return ones(1,1)
@@ -2451,7 +2528,7 @@ function _sem_sample_matrix(et, sampling)
     grid = range(-1.0, 1.0; length=p+1)
     to_gll = sampling === :gll
     B = to_gll ? _sem_lagrange_matrix(grid, ξ) : _sem_lagrange_matrix(ξ, grid)
-    product = dim == 1 ? B : dim == 2 ? kron(B,B) : kron(B,B,B)
+    product = _sem_tensor_interpolant(B, dim)
     return to_gll ? product[:, fem_to_grid] : product[fem_to_grid, :]
 end
 
