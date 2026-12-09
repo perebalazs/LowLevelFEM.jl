@@ -34,3 +34,22 @@ A spektrális tesztek harmad- és negyedfokú 1D/2D elemeket, globális `T/R` tr
 - A GLL-ponti állapot tárolásához a három meglévő mezőtípus `A` blokkjai használhatók. A `type` jelenleg a komponensszerkezetet is meghatározza. Egy külön mintavételi jelölés kisebb kockázattal vezethető be, mert megmaradnak a `:scalar`, `:v2D`, `:v3D` és tenzortípusok meglévő jelentései. A `Problem.basis` a közelítési teret írja le, ezért az egyes mezők tárolási pontjait külön kell azonosítani.
 - A 3. szakaszban auditálandó az összes mezőeredményt létrehozó konstruktor az `operators.jl`-ben és a mező-, gradiens-, paraméterintegrálási, be- és kimeneti útvonalakon. A `nodesToElements` jelenleg változatlanul továbbadja az elementwise bemenetet, az `elementsToNodes` és `elementsToElements` Gmsh-lokális sorrendet feltételez. Az összeállítás előkészített együtthatói ma elemazonosítóból helyi Gmsh-értékekhez vezetnek és alakfüggvénnyel interpolálnak. GLL-állapothoz a mintavételi metaadatot az együttható-előkészítésen át is meg kell őrizni. A nemlineáris műveletek azonos GLL-pontokon dolgozzanak. Azonos GLL-szabálynál az összeállító közvetlenül olvassa a megfelelő pont értékét. Eltérő szabálynál külön döntés kell a tárolt anyagállapot átviteléről, mert egy interpolált értékhez nem tartozik ténylegesen végrehajtott anyagmodell-integráció. A meglévő `copy(::AbstractField)` lemásolja a helyi értékblokkokat, így a mintavételi metaadat továbbvitelével a konvergens és a próbaállapot külön példányban tartható.
 - A spektrális tömegmátrix a transzformáció után kerekítési pontossággal diagonális. A tranziens megoldók szerkezeti `isdiag` vizsgálatát és a diagonális gyors útvonal feltételeit az 5. szakaszban külön kell ellenőrizni.
+
+## 2. szakasz · Teljes hexaéderek
+
+- A `SEM` ág az `a1d11e77` commitról, tiszta munkafáról indult.
+- `src/spectral.jl` a Gmsh referenciakoordinátáiból rendezi tenzorszorzat-rácsba a teljes hexaéder lokális csomópontjait. A lokális `Tₑ` és `Rₑ` az egydimenziós barycentrikus Lagrange-interpoláció tenzorszorzata, a megfelelő sorok és oszlopok Gmsh-sorrendbe rendezésével. Így a Gmsh-bázis GLL-pontbeli értékei a határlapok egzakt zérus mintázatát is megtartják, ami a negyedfokú transzformációnál csökkentette a kerekítési hibát. A globális CSC-összeállítás és a komponensek kiterjesztése a meglévő közös útvonalakon történik.
+- A GLL-pont globális azonosításához az azonos rácsindexű Gmsh-csomópont tagje szolgál. Az élek és lapok tengelycseréi és tükrözései mindkét rácson ugyanúgy hatnak az indexekre. A közös pontok isoparametrikus fizikai leképezéseit egyezésre ellenőrizzük. A külön csomóponttagű, azonos helyen fekvő pontok külön GLL-pontok maradnak.
+- `test/test_spectral.jl` forgatott és görbült elempárral, tisztán élben vagy csúcsban találkozó elemekkel, valamint egybeeső, különálló elemekkel ellenőrzi a számozást. A független referencia a pontos geometriai leképezésből és annak Jacobi-determinánsából számolt GLL-tömegmátrix. A teszt lefedi az első–negyedfokú elemeket, a háromkomponensű mezőt és a 3D diffúziós patch-tesztet is.
+- `docs/src/reference/solution.md` bemutatja, hogyan fut a meglévő diffúziós példa hexaéderhálón.
+
+### Ellenőrzés
+
+- Célzott `test/test_spectral.jl` futás Julia 1.13.4-en, két Julia-szállal. 425/425 új 3D ellenőrzés és 141/141 korábbi SEM-ellenőrzés sikeres. A 3D tesztekben a `R*T ≈ I` és a görbült háló független GLL-tömegreferenciájának abszolút toleranciája `1e-12`.
+- Teljes `test/runtests.jl` regresszió Julia 1.13.4-en, két Julia-szállal és `-O0` beállítással. 15 963/15 963 sikeres, a tesztösszesítő ideje 8 perc 51 másodperc.
+- `git diff --check`: sikeres.
+
+### Fennmaradó kérdések és következő lépés
+
+- A hexaéderek teljesek, konformak és egyenletes polinomrendűek. A globális tárolás a többi LLFEM-útvonalhoz hasonlóan folytonos, `1:P.non` Gmsh-számozást használ.
+- A 3. szakaszban az elementwise mezők mintavételi metaadata és a `nodesToElements`, mezőalgebra, térbeli deriválás, együttható-kiértékelés és kiírás útvonala következik. A tenzorszorzatú GLL-pontok és helyi rácssorrend mindhárom dimenzióban előállnak. Az előzményfüggő és az aktuális próbaállapot szétválasztását külön tesztelje egy terhelés–tehermentesítés–újraterhelés példa.

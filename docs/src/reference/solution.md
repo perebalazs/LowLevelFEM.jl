@@ -84,11 +84,11 @@ spectralTransformation
 
 ### Lazy SEM quadrature
 
-Set `basis=:spectral` when defining a field on a mesh of lines or complete
-quadrangles. The default `gauss=:auto` rule in weak-form integrals uses
-Gauss–Lobatto–Legendre (GLL) quadrature with `p+1` points per axis, where `p`
-is the element order. The ordinary Lagrange basis functions and geometry
-are evaluated at these points. `solveField` applies the spectral basis
+Set `basis=:spectral` when defining a field on a mesh of lines, complete
+quadrangles, or complete hexahedra of uniform polynomial order. The default
+`gauss=:auto` rule in weak-form integrals uses Gauss–Lobatto–Legendre (GLL)
+quadrature with `p+1` points per axis, where `p` is the element order. The
+ordinary Lagrange basis functions and geometry are evaluated at these points. `solveField` applies the spectral basis
 transformation and returns a field in the ordinary global representation.
 
 ```julia
@@ -102,6 +102,11 @@ f = ∫(U ⋅ 1.0; Γ="right")
 support = [BoundaryCondition("left"; field=U, u=0.0)]
 u = solveField(K, f; support)
 ```
+
+For example, the same scalar diffusion problem can use a 3D hexahedral mesh
+by replacing `line_mesh` with `structured_box_mesh` and setting `dim=3`.
+The hexahedral basis uses the original high-order geometric map, including
+on curved meshes, and matches shared GLL nodes using the Gmsh connectivity.
 
 The automatic rule applies to linear, bilinear and nonlinear weak forms,
 including `Potential`, on volumes and boundaries. It works with CSC assembly,

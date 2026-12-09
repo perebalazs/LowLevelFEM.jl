@@ -128,3 +128,146 @@ end
         @test Kc.A ≈ ∫(G ⋅ c ⋅ G; assembly=:ijv).A atol=1e-11
     end
 end
+
+# Two discrete, unit reference blocks. The second uses a proper cube rotation,
+# so its interface normal uses a different reference axis and the tangential
+# indices are swapped and reversed relative to the first block.
+function spectral_hex_pair(order; shift=(1, 0, 0), disconnected=false, curved=false)
+    gmsh.model.add("spectral_hex_pair")
+    body = gmsh.model.addDiscreteEntity(3)
+    et = gmsh.model.mesh.getElementType("Hexahedron", order)
+    _, _, _, nn, reference_coordinates, _ = gmsh.model.mesh.getElementProperties(et)
+    grid = round.(Int, (reshape(reference_coordinates, 3, nn) .+ 1) .* (order / 2))
+    nodes = Dict{NTuple{3,Int},Int}()
+    coordinates = Float64[]
+    connectivity = Int[]
+    map_position(x, y, z) = curved ? (x+0.08y*z, y+0.04x^2, z+0.10y^2) : (x,y,z)
+    for elem in 1:2
+        disconnected && empty!(nodes)
+        for (i, j, k) in eachcol(grid)
+            index = elem == 1 ? (i, j, k) :
+                (shift[1]*order+j, (shift[2]+1)*order-k, (shift[3]+1)*order-i)
+            tag = get!(nodes, index) do
+                point = map_position((index ./ order)...)
+                append!(coordinates, point)
+                return length(coordinates) ÷ 3
+            end
+            push!(connectivity, tag)
+        end
+    end
+    gmsh.model.mesh.addNodes(3, body, collect(1:length(coordinates)÷3), coordinates)
+    gmsh.model.mesh.addElementsByType(body, et, [1, 2], connectivity)
+    gmsh.model.addPhysicalGroup(3, [body], -1, "body")
+    return map_position
+end
+
+@testset "Lazy SEM complete hexahedra" begin
+    for order in (3, 4)
+        @testset "Rotated, curved hexahedra, order $order" begin
+            with_test_gmsh() do
+                map_position = spectral_hex_pair(order; curved=true)
+                P = Field([Material("body")]; type=:ScalarField, dim=3, basis=:spectral)
+                sem = spectralTransformation(P; details=true, check=true)
+                n = order + 1
+                @test sem.spectral_dofs == (2n-1)*n^2
+                @test sem.R * sem.T ≈ I atol=1e-12
+                @test sem.element_tags == [1, 2]
+
+                first_conn, second_conn = reshape.(sem.spectral_connectivity, Ref((n, n, n)))
+                @test first_conn[end, :, :] == permutedims(reverse(second_conn[:, 1, :]; dims=(1, 2)))
+                @test length(intersect(first_conn, second_conn)) == n^2
+
+                # The exact high-order maps and determinants provide a direct
+                # collocated mass reference independent of Gmsh quadrature.
+                expected_mass = zeros(sem.spectral_dofs)
+                w1 = order == 3 ? [1/6, 5/6, 5/6, 1/6] : [1/10, 49/90, 32/45, 49/90, 1/10]
+                for (e, conn) in enumerate(sem.spectral_connectivity)
+                    for (q, (i, j, k)) in enumerate(Tuple.(CartesianIndices((n, n, n))))
+                        r, s, t = (1 .+ sem.ξ_gll[[i, j, k]]) ./ 2
+                        x, y, z = e == 1 ? (r, s, t) : (1+s, 1-t, 1-r)
+                        @test sem.spectral_coordinates[conn[q], :] ≈ collect(map_position(x, y, z)) atol=1e-12
+                        det = 1 - 2*0.08*0.04*x*z + 4*0.08*0.04*0.10*x*y^2
+                        expected_mass[conn[q]] += w1[i]*w1[j]*w1[k]*det/8
+                    end
+                end
+                u = scalarField(P, "body", (x, y, z) -> 1 + x + 2y - z)
+                X, Y, Z = eachcol(sem.spectral_coordinates)
+                @test vec(sem.R*u.a) ≈ 1 .+ X .+ 2Y .- Z atol=1e-12
+                @test sem.T*(sem.R*u.a) ≈ u.a atol=1e-12
+                M = ∫(P ⋅ P; cache=AssemblyCache())
+                Mhat = sem.T' * M.A * sem.T
+                @test Mhat ≈ Diagonal(expected_mass) atol=1e-12
+                @test all(>(0), diag(Mhat))
+                @test M.A ≈ ∫(P ⋅ P; assembly=:ijv).A atol=1e-12
+                @test sum(M.A) ≈ 2 - 2*0.08*0.04 + 8*0.08*0.04*0.10/3 atol=1e-12
+                L = Field([Material("body")]; type=:ScalarField, dim=3)
+                @test ∫(P ⋅ P; gauss=:full).A ≈ ∫(L ⋅ L).A atol=1e-12
+            end
+        end
+    end
+
+    @testset "Linear and quadratic hexahedra" begin
+        for order in (1, 2)
+            with_test_gmsh() do
+                spectral_hex_pair(order)
+                P = Field([Material("body")]; type=:ScalarField, dim=3, basis=:spectral)
+                sem = spectralTransformation(P; details=true, check=true)
+                @test length(intersect(sem.spectral_connectivity...)) == (order+1)^2
+                @test sem.R * sem.T ≈ I atol=1e-12
+                @test sum(∫(P ⋅ P).A) ≈ 2.0 atol=1e-12
+            end
+        end
+    end
+
+    @testset "Edges, vertices and disconnected elements" begin
+        for (shift, disconnected, shared) in (((1, 1, 0), false, 4),
+                                               ((1, 1, 1), false, 1),
+                                               ((0, 0, 0), true, 0))
+            with_test_gmsh() do
+                spectral_hex_pair(3; shift, disconnected)
+                P = Field([Material("body")]; type=:ScalarField, dim=3, basis=:spectral)
+                sem = spectralTransformation(P; details=true, check=true)
+                @test length(intersect(sem.spectral_connectivity...)) == shared
+                @test sem.spectral_dofs == 2*4^3-shared
+                @test sem.R * sem.T ≈ I atol=1e-12
+            end
+        end
+    end
+
+    @testset "Affine 3D diffusion and component ordering" begin
+        with_test_gmsh() do
+            structured_box_mesh(n=2, order=3)
+            material = Material("body")
+            P = Field([material]; type=:ScalarField, fieldName=:p, dim=3, basis=:spectral)
+            K = ∫(Grad(P) ⋅ Grad(P))
+            f = ∫(P ⋅ 2.0; Γ="right")
+            @test sum(f.a) ≈ 2.0 atol=1e-12
+            support = [BoundaryCondition("left"; field=P, p=1.0)]
+            exact = scalarField(P, "body", (x, y, z) -> 1 + 2x)
+            @test solveField(K, f; support).a ≈ exact.a atol=1e-11
+
+            U = Field([material]; type=:VectorField, dim=3, basis=:spectral)
+            sem = spectralTransformation(U; details=true, check=true)
+            X, Y, Z = eachcol(sem.spectral_coordinates)
+            v = vectorField(U, "body", [(x,y,z)->x+y, (x,y,z)->2y-z, (x,y,z)->3z])
+            @test reshape(sem.R * v.a, 3, :) ≈ [transpose(X+Y); transpose(2Y-Z); transpose(3Z)] atol=1e-12
+            @test sem.T * (sem.R * v.a) ≈ v.a atol=1e-12
+            C = D(:Solid, material)
+            form = SymGrad(U) ⋅ C ⋅ SymGrad(U)
+            Ku = ∫(form)
+            strain = [1.0, 2.0, 3.0, 1.0, -1.0, 0.0]
+            @test dot(v.a, Ku.A*v.a) ≈ dot(strain, C*strain) rtol=1e-11
+            L = Field([material]; type=:VectorField, dim=3)
+            @test ∫(form; gauss=:full).A ≈ ∫(SymGrad(L) ⋅ C ⋅ SymGrad(L)).A rtol=1e-11
+        end
+    end
+
+    @testset "Unsupported 3D element families" begin
+        with_test_gmsh() do
+            tetrahedron = gmsh.model.mesh.getElementType("Tetrahedron", 3)
+            incomplete_hex = gmsh.model.mesh.getElementType("Hexahedron", 2, true)
+            @test_throws ArgumentError LowLevelFEM._sem_hex_type_data(tetrahedron)
+            @test_throws ArgumentError LowLevelFEM._sem_hex_type_data(incomplete_hex)
+        end
+    end
+end

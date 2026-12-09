@@ -6,7 +6,7 @@
 #                                                                             #
 #  Current scope:                                                            #
 #      - 1D Line elements                                                     #
-#      - 2D complete tensor-product Quadrangle elements                       #
+#      - 2D Quadrangle and 3D Hexahedron tensor-product elements               #
 #      - Legendre-Gauss-Lobatto nodal basis                                   #
 #      - homogeneous polynomial order                                         #
 #      - GLL quadrature through the shared weak-form assemblers              #
@@ -1991,6 +1991,135 @@ end
 
 
 # =============================================================================
+# Complete hexahedral elements
+# =============================================================================
+
+"""
+    _sem_hex_type_data(element_type)
+
+Build the local Gmsh-from-GLL and GLL-from-Gmsh interpolation matrices for a
+complete hexahedron. The reference-grid permutation indexes the original
+Gmsh nodes in the same tensor-product order as the GLL points.
+"""
+function _sem_hex_type_data(element_type::Integer)
+    name, dim, p, nFem, reference_coordinates, primary = gmsh.model.mesh.getElementProperties(element_type)
+    n = p + 1
+    if dim != 3 || !startswith(name, "Hexahedron") || primary != 8 || p < 1 || nFem != n^3
+        throw(ArgumentError("spectralTransformation: expected a complete tensor-product hexahedron with (p+1)^3 nodes, got $name."))
+    end
+
+    # Match the Gmsh reference positions to the equispaced tensor grid. This
+    # uses the element properties rather than a hard-coded connectivity order.
+    fem_coords = reshape(reference_coordinates, 3, nFem)
+    grid = range(-1.0, 1.0; length=n)
+    grid_indices = round.(Int, (fem_coords .+ 1) .* (p / 2)) .+ 1
+    if !all(i -> 1 <= i <= n, grid_indices) ||
+       !isapprox(fem_coords, grid[grid_indices]; atol=1e-12, rtol=0)
+        throw(ArgumentError("spectralTransformation: $name does not use a complete equispaced reference grid."))
+    end
+    linear = LinearIndices((n, n, n))
+    fem_to_grid = [linear[grid_indices[1, a], grid_indices[2, a], grid_indices[3, a]] for a in 1:nFem]
+    isperm(fem_to_grid) ||
+        throw(ArgumentError("spectralTransformation: $name has duplicate reference grid nodes."))
+    grid_to_fem = invperm(fem_to_grid)
+
+    ξGLL, wGLL = _sem_gll(p)
+    points, _ = _sem_tensor_gll(ξGLL, wGLL, 3)
+    localGLL = permutedims(reshape(points, 3, nFem))
+    # Barycentric products evaluate the same Lagrange basis used by Gmsh.
+    # On a high-order face, the 1D endpoint rows preserve the exact zeros
+    # outside that face and avoid cancellation in 3D polynomial evaluation.
+    to_fem = _sem_lagrange_matrix(ξGLL, grid)
+    to_gll = _sem_lagrange_matrix(grid, ξGLL)
+    Te = kron(to_fem, to_fem, to_fem)[fem_to_grid, :]
+    Re = kron(to_gll, to_gll, to_gll)[:, fem_to_grid]
+    inverse_error = norm(Re * Te - I, Inf)
+    inverse_error <= 1e-9 ||
+        error("spectralTransformation: inconsistent local FEM/GLL transformations for $name (||Re*Te-I||∞ = $inverse_error).")
+
+    return (; p, nFem, nSem=nFem, ξGLL, wGLL, localGLL, grid_to_fem, Te, Re)
+end
+
+function _sem_collect_3d_hex_elements(P::Problem)
+    gmsh.model.setCurrent(P.name)
+    node_tags, coords, _ = gmsh.model.mesh.getNodes()
+    _sem_check_global_numbering(P, node_tags)
+    coordinates = Matrix{Float64}(undef, 3, P.non)
+    coordinates[:, node_tags] = reshape(coords, 3, P.non)
+
+    elements = NamedTuple{(:tag, :et, :nodes),Tuple{UInt64,Int,Vector{UInt64}}}[]
+    seen = Set{UInt64}()
+    type_cache = Dict{Int,NamedTuple}()
+    orders = Set{Int}()
+    for mat in P.material
+        for (dim, entity) in gmsh.model.getEntitiesForPhysicalName(mat.phName)
+            dim == 3 || continue
+            types, tags, connectivity = gmsh.model.mesh.getElements(dim, entity)
+            for i in eachindex(types)
+                isempty(tags[i]) && continue
+                et = Int(types[i])
+                cache = get!(type_cache, et) do
+                    _sem_hex_type_data(et)
+                end
+                push!(orders, cache.p)
+                for (e, tag) in enumerate(tags[i])
+                    tag in seen && continue
+                    push!(seen, tag)
+                    offset = (e - 1) * cache.nFem
+                    nodes = connectivity[i][offset + 1 : offset + cache.nFem]
+                    push!(elements, (; tag, et, nodes))
+                end
+            end
+        end
+    end
+    isempty(elements) && error("spectralTransformation: no 3D hexahedral domain elements found.")
+    length(orders) == 1 || error("spectralTransformation: homogeneous polynomial order is required, found $(sort!(collect(orders))).")
+    return (; elements, type_cache, coordinates, order=only(orders))
+end
+
+"""
+    _sem_number_spectral_nodes_3d(P, data)
+
+Number the GLL lattice using the Gmsh node at the same reference-grid index
+as a topological identifier. On a conforming face or edge the two elements'
+reference coordinates differ by an axis permutation and reflections. Those
+operations act on the two grids by the same reindexing. Geometry is evaluated
+with the original high-order Lagrange map at the GLL positions.
+"""
+function _sem_number_spectral_nodes_3d(P::Problem, data)
+    node_ids = zeros(Int, P.non)
+    connectivity = Vector{Vector{Int}}(undef, length(data.elements))
+    coordinates = Matrix{Float64}(undef, P.non, 3)
+    coords = data.coordinates
+    span = maximum(maximum(coords; dims=2) .- minimum(coords; dims=2))
+    tolerance = max(1e-10 * span, 64eps(Float64) * maximum(abs, coords))
+    count = 0
+
+    for (e, elem) in enumerate(data.elements)
+        cache = data.type_cache[elem.et]
+        positions = coords[:, elem.nodes] * transpose(cache.Re)
+        conn = Vector{Int}(undef, cache.nSem)
+        for q in 1:cache.nSem
+            anchor = _sem_global_node(P, elem.nodes[cache.grid_to_fem[q]])
+            id = node_ids[anchor]
+            point = view(positions, :, q)
+            if id == 0
+                count += 1
+                id = count
+                node_ids[anchor] = id
+                coordinates[id, :] .= point
+            elseif !isapprox(view(coordinates, id, :), point; atol=tolerance, rtol=0)
+                error("spectralTransformation: inconsistent GLL position for shared Gmsh node $anchor on hexahedron $(elem.tag). Check the shared face or edge geometry.")
+            end
+            conn[q] = id
+        end
+        connectivity[e] = conn
+    end
+    return (; connectivity, coordinates=coordinates[1:count, :], count)
+end
+
+
+# =============================================================================
 # Cached spectral approximation data
 # =============================================================================
 
@@ -2034,10 +2163,14 @@ function _sem_prepare_spectral_mesh(P::Problem)
         )
         return data, numbered
 
+    elseif P.dim == 3
+        data = _sem_collect_3d_hex_elements(P)
+        return data, _sem_number_spectral_nodes_3d(P, data)
+
     else
         error(
             "spectralTransformation: dimension $(P.dim) is not yet " *
-            "implemented. Supported dimensions are 1 and 2."
+            "implemented. Supported dimensions are 1, 2 and 3."
         )
     end
 end
@@ -2189,8 +2322,8 @@ The transformation matrices are assembled directly in CSC format; no global
 
 # Current limitations
 
-- 1D `Line` and complete tensor-product 2D `Quadrangle` elements are supported,
-- triangular spectral elements are not yet implemented,
+- 1D `Line` and complete tensor-product 2D `Quadrangle` and 3D `Hexahedron`
+  elements are supported,
 - all domain elements must have the same polynomial order,
 - `basis=:spectral, reducedOrder=true` is reserved by the API but not yet
   implemented,
@@ -2280,6 +2413,10 @@ function _sem_gll_quadrature(element_type::Integer, order::Integer)
     end
 
     ξ, w = _sem_gll(order)
+    return _sem_tensor_gll(ξ, w, dim)
+end
+
+function _sem_tensor_gll(ξ, w, dim)
     indices = CartesianIndices(ntuple(_ -> length(ξ), dim))
     points = zeros(3 * length(indices))
     weights = ones(length(indices))
