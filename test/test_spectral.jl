@@ -129,6 +129,39 @@ end
     end
 end
 
+@testset "Gauss quadrature gives basis-invariant solutions" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=2, order=3)
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        for (i, tag) in enumerate(tags)
+            x, y, z = coords[3i-2:3i]
+            gmsh.model.mesh.setNode(tag, [x+0.1x*y, y+0.15x^2, z], Float64[])
+        end
+        function solve_diffusion(basis)
+            P = Field([Material("body")]; type=:ScalarField, fieldName=:p, dim=2, basis)
+            G = Grad(P)
+            K = ∫(G ⋅ G + P ⋅ P; gauss=:full)
+            M = ∫(P ⋅ P; gauss=:full)
+            load = scalarField(P, "body", (x,y,z) -> exp(x-y))
+            f = ∫(P ⋅ load; gauss=:full)
+            support = [BoundaryCondition("left"; field=P, p=(x,y,z)->1+y^2)]
+            u = solveField(K, f; support)
+            modes = solveEigen(K, M; n=3, support, solver=:direct)
+            return u, modes.t
+        end
+        u, λ = solve_diffusion(:spectral)
+        uref, λref = solve_diffusion(:lagrange)
+        @test u.a ≈ uref.a atol=1e-11
+        @test λ ≈ λref rtol=1e-11
+    end
+end
+
+# Independent polynomial evaluation in reference coordinates.
+function reference_cardinal(nodes, points)
+    return [prod((x-nodes[k])/(nodes[j]-nodes[k]) for k in eachindex(nodes) if k != j)
+            for x in points, j in eachindex(nodes)]
+end
+
 # Two discrete, unit reference blocks. The second uses a proper cube rotation,
 # so its interface normal uses a different reference axis and the tangential
 # indices are swapped and reversed relative to the first block.
@@ -180,16 +213,43 @@ end
                 # The exact high-order maps and determinants provide a direct
                 # collocated mass reference independent of Gmsh quadrature.
                 expected_mass = zeros(sem.spectral_dofs)
+                expected_stiffness = zeros(sem.spectral_dofs, sem.spectral_dofs)
+                ξ = sem.ξ_gll
+                weights = [inv(prod(ξ[i]-ξ[j] for j in eachindex(ξ) if j != i)) for i in eachindex(ξ)]
+                Dgll = [i == j ? 0.0 : weights[j]/(weights[i]*(ξ[i]-ξ[j])) for i in 1:n, j in 1:n]
+                Dgll[diagind(Dgll)] .= -vec(sum(Dgll; dims=2))
+                I1 = Matrix{Float64}(I, n, n)
+                derivatives = (kron(I1,I1,Dgll), kron(I1,Dgll,I1), kron(Dgll,I1,I1))
+                rotation = [0 1 0; 0 0 -1; -1 0 0]
                 w1 = order == 3 ? [1/6, 5/6, 5/6, 1/6] : [1/10, 49/90, 32/45, 49/90, 1/10]
                 for (e, conn) in enumerate(sem.spectral_connectivity)
                     for (q, (i, j, k)) in enumerate(Tuple.(CartesianIndices((n, n, n))))
-                        r, s, t = (1 .+ sem.ξ_gll[[i, j, k]]) ./ 2
+                        r, s, t = (1 .+ ξ[[i, j, k]]) ./ 2
                         x, y, z = e == 1 ? (r, s, t) : (1+s, 1-t, 1-r)
                         @test sem.spectral_coordinates[conn[q], :] ≈ collect(map_position(x, y, z)) atol=1e-12
                         det = 1 - 2*0.08*0.04*x*z + 4*0.08*0.04*0.10*x*y^2
-                        expected_mass[conn[q]] += w1[i]*w1[j]*w1[k]*det/8
+                        weight = w1[i]*w1[j]*w1[k]*det/8
+                        expected_mass[conn[q]] += weight
+                        jacobian = [1 0.08z 0.08y; 0.08x 1 0; 0 0.2y 1] / 2
+                        e == 2 && (jacobian *= rotation)
+                        B = jacobian' \ [derivatives[1][q:q,:]; derivatives[2][q:q,:]; derivatives[3][q:q,:]]
+                        expected_stiffness[conn, conn] .+= weight .* (B' * B)
                     end
                 end
+
+                # The first element owns its restriction rows at the interface.
+                et, nodes, _, _ = gmsh.model.mesh.getElement(first(sem.element_tags))
+                _, _, _, _, coords, _ = gmsh.model.mesh.getElementProperties(et)
+                grid = range(-1.0, 1.0; length=n)
+                fem_order = LinearIndices((n,n,n))
+                indices = [fem_order[round.(Int, (x .+ 1)*order/2 .+ 1)...]
+                           for x in eachcol(reshape(coords, 3, :))]
+                to_fem = reference_cardinal(ξ, grid)
+                to_gll = reference_cardinal(grid, ξ)
+                conn = first(sem.spectral_connectivity)
+                @test sem.T[nodes, conn] ≈ kron(to_fem,to_fem,to_fem)[indices,:] atol=1e-12
+                @test sem.R[conn, nodes] ≈ kron(to_gll,to_gll,to_gll)[:,indices] atol=1e-12
+
                 u = scalarField(P, "body", (x, y, z) -> 1 + x + 2y - z)
                 X, Y, Z = eachcol(sem.spectral_coordinates)
                 @test vec(sem.R*u.a) ≈ 1 .+ X .+ 2Y .- Z atol=1e-12
@@ -198,6 +258,8 @@ end
                 Mhat = sem.T' * M.A * sem.T
                 @test Mhat ≈ Diagonal(expected_mass) atol=1e-12
                 @test all(>(0), diag(Mhat))
+                K = ∫(Grad(P) ⋅ Grad(P))
+                @test sem.T' * K.A * sem.T ≈ expected_stiffness atol=1e-10
                 @test M.A ≈ ∫(P ⋅ P; assembly=:ijv).A atol=1e-12
                 @test sum(M.A) ≈ 2 - 2*0.08*0.04 + 8*0.08*0.04*0.10/3 atol=1e-12
                 L = Field([Material("body")]; type=:ScalarField, dim=3)

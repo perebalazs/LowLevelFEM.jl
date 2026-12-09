@@ -73,8 +73,11 @@ are documented under [Linear API](linear.md).
 ## Interpolation-space transformations
 
 Field storage remains in Gmsh/Lagrange coordinates even when the solver uses a
-reduced or spectral basis. These are advanced transformation APIs; the ordinary
-solver constructs and applies its required transformations automatically.
+reduced or spectral basis. With spectral coefficients `q`, the solver uses
+`u = T*q` and projects an assembled system to `T' * K * T` and `T' * f`.
+The restriction `R` recovers the coefficients through `q = R*u` on
+the approximation space, with `R*T ≈ I`. The usual solvers apply these
+transformations automatically.
 
 ```@docs
 reductionMatrices
@@ -82,7 +85,7 @@ reduced_bc_data
 spectralTransformation
 ```
 
-### Lazy SEM quadrature
+### [Lazy SEM quadrature](@id lazy-sem)
 
 Set `basis=:spectral` when defining a field on a mesh of lines, complete
 quadrangles, or complete hexahedra of uniform polynomial order. The default
@@ -92,6 +95,7 @@ ordinary Lagrange basis functions and geometry are evaluated at these points. `s
 transformation and returns a field in the ordinary global representation.
 
 ```julia
+# docs-check: spectral-static-diffusion
 using LowLevelFEM
 
 line_mesh(n=4, order=3)
@@ -101,6 +105,7 @@ K = ∫(Grad(U) ⋅ Grad(U))
 f = ∫(U ⋅ 1.0; Γ="right")
 support = [BoundaryCondition("left"; field=U, u=0.0)]
 u = solveField(K, f; support)
+@assert isapprox(probe(u, 0.37, 0.0, 0.0), 0.37; atol=1e-10)
 ```
 
 For example, the same scalar diffusion problem can use a 3D hexahedral mesh
@@ -126,16 +131,33 @@ higher-order rule when quadrature accuracy matters.
 
 On a complete tensor-product mesh of degree `p ≥ 2`, combine
 `basis=:spectral` and `reducedOrder=true` to give a field its own
-degree-`p-1` GLL interpolation basis. For a Q3/Q2 formulation, define the
-displacement and pressure fields as follows. Changing the mesh order to
-two gives Q2/Q1.
+degree-`p-1` GLL interpolation basis. The following Q3/Q2 Stokes example
+uses unit viscosity and a body force of eight to produce the parabolic
+velocity `(4y*(1-y), 0)` and zero pressure. Changing the mesh order to two
+gives Q2/Q1.
 
 ```julia
+# docs-check: spectral-mixed-stokes
+using LowLevelFEM
+
 structured_rect_mesh(n=2, order=3)
 mat = Material("body")
-U = Field([mat]; type=:VectorField, dim=2, fieldName=:u, basis=:spectral)
+V = Field([mat]; type=:VectorField, dim=2, fieldName=:v, basis=:spectral)
 P = Field([mat]; type=:ScalarField, dim=2, fieldName=:p, basis=:spectral,
           reducedOrder=true)
+
+profile(x,y,z) = 4y*(1-y)
+support = [BoundaryCondition(side; field=V, vx=profile, vy=0.0)
+           for side in ("left", "right", "bottom", "top")]
+push!(support, BoundaryCondition("leftbottom"; field=P, p=0.0))
+A = ∫(Grad(V) ⋅ Grad(V))
+B = (-1.0)*∫(P ⋅ Div(V))
+K = SystemMatrix([A B'; B 0.0*∫(P ⋅ P)])
+f = SystemVector([∫(V ⋅ [8.0, 0.0]), ∫(P ⋅ 0.0)])
+v, p = solveField(K, f; support)
+
+@assert isapprox(probe(v, 0.3, 0.5, 0.0), [1.0, 0.0]; atol=1e-10)
+@assert abs(probe(p, 0.3, 0.5, 0.0)) < 1e-10
 ```
 
 Both fields use the original degree-`p` geometry and global nodal storage.
@@ -156,6 +178,9 @@ edge or face. For example, `structured_rect_mesh` already pairs the left
 and right edges.
 
 ```julia
+# docs-check: spectral-periodic-diffusion
+using LowLevelFEM
+
 structured_rect_mesh(n=2, order=3)
 P = Field([Material("body")]; type=:ScalarField, dim=2, fieldName=:p,
           basis=:spectral)
@@ -164,6 +189,7 @@ support = [BoundaryCondition(side; field=P, p=1.0) for side in ("bottom", "top")
 K = ∫(Grad(P) ⋅ Grad(P))
 f = ∫(P ⋅ 2.0)
 p = solveField(K, f; support, mpc=[periodic])
+@assert isapprox(probe(p, 0.37, 0.5, 0.0), 1.25; atol=1e-10)
 ```
 
 With `coordSys`, Dirichlet data and MPCs refer to local components. The
@@ -185,6 +211,38 @@ quadrature. The transient preparation recognizes diagonal mass up to
 roundoff. A reduced field, a general constraint, a varying local frame
 or an explicit Gauss rule can give a coupled mass matrix.
 
+### [Traveling wave on a periodic rod](@id spectral-periodic-wave)
+
+For a unit-length rod of unit cross-section, the axial displacement satisfies
+`ρ*uₜₜ = E*uₓₓ`. A sinusoid travels with speed `c = sqrt(E/ρ)` when the
+initial velocity is the time derivative of the traveling profile. Tying the
+two ends allows the wave to pass through the periodic boundary.
+
+```julia
+# docs-check: spectral-traveling-wave
+using LowLevelFEM
+
+line_mesh(n=8, order=4)
+U = Field([Material("body")]; type=:ScalarField, dim=1, fieldName=:u, basis=:spectral)
+E, ρ = 4.0, 1.0
+c = sqrt(E/ρ)
+K = ∫(Grad(U) ⋅ E ⋅ Grad(U))
+M = ∫(U ⋅ ρ ⋅ U)
+u0 = scalarField(U, "body", (x,y,z)->sinpi(2x))
+v0 = scalarField(U, "body", (x,y,z)->-2π*c*cospi(2x))
+f = scalarField(U, "body", 0.0)
+mpc = [MPC(master="left", slave="right", field=U)]
+n, Δt = 251, 0.0005
+u, v = CDM(K, M, f, u0, v0, n, Δt; mpc, velocityScheme=:central)
+
+t = u.t[end]
+@assert isapprox(probe(u, 0.37, 0.0, 0.0; step=n), sinpi(2*(0.37-c*t)); atol=5e-5)
+```
+
+For an undamped CDM run, use `Δt*ωmax < 2` for the constrained mesh. Mesh
+refinement controls the spatial dispersion, while reducing the time step on
+a fixed mesh controls the temporal dispersion. See the [time-step guide](@ref transient-timestep).
+
 ### GLL material fields
 
 Elementwise `ScalarField`, `VectorField` and `TensorField` constructors on a
@@ -194,24 +252,31 @@ The ordinary field operators, component constructors and `mapScalarField`
 operate on these values and preserve their sampling layout. Nodal solution
 storage follows the global Gmsh ordering.
 
-This uniaxial return mapping uses linear isotropic hardening. Keep the
-converged fields as the input to each trial update and rebind them once the
-trial converges. `copy(field)` also copies the element value blocks if you
-need to modify a trial field through component assignment.
+This unit bar uses a uniaxial return map with linear isotropic hardening.
+The tip traction is raised above yield, reduced for elastic unloading, then
+increased past the hardened yield stress. Each equilibrium iteration uses
+the last converged plastic strain and hardening. All constitutive operations
+and assembly use the same GLL samples. The stress tolerance in the return map
+chooses the elastic tangent consistently when the trial stress is on the
+yield surface to roundoff. `copy(field)` also copies the element value blocks
+when trial updates use component assignment.
 
 ```julia
+# docs-check: spectral-plastic-bar
 using LowLevelFEM
+using LinearAlgebra
 
 line_mesh(n=2, order=3)
-U = Field([Material("body")]; type=:ScalarField, dim=1, basis=:spectral)
+U = Field([Material("body")]; type=:ScalarField, dim=1, fieldName=:u, basis=:spectral)
 E, H, σy = 100.0, 20.0, 5.0
-state = (plastic=ScalarField(U, "body", 0.0),
-         hardening=ScalarField(U, "body", 0.0))
+initial = (plastic=ScalarField(U, "body", 0.0),
+           hardening=ScalarField(U, "body", 0.0))
 
 function trial(u, previous)
     ε = ∂x(u)
     σtrial = E*(ε - previous.plastic)
-    Δγ = mapScalarField(x -> max(x,0), abs(σtrial) - σy - H*previous.hardening)/(E+H)
+    overstress = abs(σtrial) - σy - H*previous.hardening
+    Δγ = mapScalarField(x -> x > 1e-12 ? x/(E+H) : 0.0, overstress)
     plastic = previous.plastic + Δγ*mapScalarField(sign, σtrial)
     hardening = previous.hardening + Δγ
     σ = E*(ε - plastic)
@@ -219,12 +284,30 @@ function trial(u, previous)
     return (; plastic, hardening, σ, Ct)
 end
 
-u = scalarField(U, "body", (x,y,z) -> 0.125x^2)
-current = trial(u, state)
 G = Grad(U)
-r = ∫(G ⋅ current.σ)
-K = ∫(G ⋅ current.Ct ⋅ G)
-state = current
+support = [BoundaryCondition("left"; field=U, u=0.0)]
+
+function equilibrate(u, previous, traction)
+    f = ∫(U ⋅ traction; Γ="right")
+    for _ in 1:8
+        current = trial(u, previous)
+        r = f - ∫(G ⋅ current.σ)
+        K = ∫(G ⋅ current.Ct ⋅ G)
+        Δu = solveField(K, r; support)
+        norm(Δu.a, Inf) < 1e-12 && return u, current
+        u += Δu
+    end
+    error("The load step failed to converge.")
+end
+
+u0 = scalarField(U, "body", 0.0)
+u1, loaded = equilibrate(u0, initial, 8.0)
+u2, unloaded = equilibrate(u1, loaded, 6.0)
+u3, reloaded = equilibrate(u2, unloaded, 10.0)
+tip = [probe(u, "right") for u in (u1, u2, u3)]
+@assert isapprox(tip, [0.23, 0.21, 0.35]; atol=1e-10)
+@assert isapprox(probe(unloaded.hardening, 0.37, 0.0, 0.0), 0.15; atol=1e-10)
+@assert isapprox(probe(reloaded.hardening, 0.37, 0.0, 0.0), 0.25; atol=1e-10)
 ```
 
 A GLL coefficient requires the matching GLL integration rule. For explicit

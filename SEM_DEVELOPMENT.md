@@ -137,3 +137,29 @@ A spektrális tesztek harmad- és negyedfokú 1D/2D elemeket, globális `T/R` tr
 
 - A periodikus MPC a Gmsh-ban definiált, magasabb rendű csomópontpárosítást használja. Az általános egyenlőségi kényszerek a szokásos eliminációt használják. Sűrűbbé váló kényszertranszformáció esetén a tömeg is csatolt maradhat.
 - A 6. szakasz következik. A teljes Lazy SEM validációt és a minimalista felhasználói példákat kell lezárni, különösen a hullámterjedési és tranziens pontosságot, illetve a GLL-ponti anyagállapot gyakorlati használatát.
+
+## 6. szakasz · Végső validáció és felhasználói példák
+
+- A `SEM` ág az `e2211bb7` commitról, tiszta munkafáról indult. Ebben a szakaszban a tesztek és a dokumentáció bővült.
+- A harmad- és negyedfokú görbült hexaéderek lokális `T/R` mátrixait a Lagrange-kardinálpolinomok közvetlen kiértékelésével ellenőrizzük. A független, közvetlen SEM-teszt a GLL-deriválási mátrixból, a geometria egzakt Jacobi-mátrixából és a GLL-súlyokból számolja a merevséget és a tömeget. A görbült négyszöghálón a spektrális és Lagrange statikus megoldás, valamint a sajátértékek azonos Gauss-kvadratúrával egyeznek.
+- Külön mérjük a térbeli és időbeli hibát. A rögzített végű rúd első három tengelyirányú frekvenciáját az analitikus megoldással vetjük össze. Fix hálón egy diszkrét sajátmóduson a CDM és HHT elmozdulás- és sebességhibáját, valamint az FDM exponenciális lecsengését mérjük. A periodikus rúdon a haladó hullámot az analitikus megoldással hasonlítjuk össze rácspontok közötti helyeken is.
+- A dokumentáció öt ellenőrizhető SEM-példát tartalmaz. A képlékeny rúd példájában a három terhelési lépés mindegyike egyensúlyra konvergál, és a GLL-ponti próbaállapotot csak konvergencia után fogadja el.
+
+### Módosított fájlok
+
+- `test/test_spectral.jl`, `test/test_spectral_waves.jl`, `test/runtests.jl`, `test/README.md` – a független transzformációs, közvetlen SEM-, bázisinvariancia- és hullámpróbák, valamint a futtatásuk.
+- `docs/src/reference/solution.md`, `docs/src/reference/transient.md`, `docs/src/manual/assembly-and-solvers.md`, `docs/README.md` – a spektrális útmutató, a bekötött példák és az ellenőrzésük.
+
+### Ellenőrzés
+
+- A célzott `test/test_spectral.jl` és `test/test_spectral_waves.jl` futás Julia 1.13.4-en, két szállal és `-O0` beállítással 595/595 ellenőrzésen ment át.
+- Az első három axiális sajátfrekvencia legnagyobb relatív hibája 4-ről 8 elemre finomítva harmadfokon `2.93e-4 → 4.43e-6`, negyedfokon `4.52e-6 → 1.81e-8`. A fix hálós CDM-, HHT- és FDM-próbában az időlépés felezése közel négyszeres hibacsökkenést adott.
+- A haladó hullám negyedperiódusnyi futása után a mért legnagyobb abszolút eltérés öt rácspontok közötti helyen az elmozdulásban `1.07e-5`, a sebességben `4.21e-4`. A diszkrét mechanikai energia relatív eltérése `1.97e-5`.
+- A teljes `test/runtests.jl` regresszió ugyanebben a Julia-környezetben 16 728/16 728 ellenőrzésen ment át. A tesztösszesítő ideje 10 perc 47 másodperc.
+- Mind az öt SEM-példa futtatható. A plasztikus rúd első futásakor a folyásfelületen jelentkező kerekítési eltérés pontonként különböző tangenst választott. A javított példában a feszültségtolerancia egységesen a rugalmas ágat választja a folyásfelület közvetlen közelében. A javított példát külön újrafuttattuk. A három végelmozdulás `0.23, 0.21, 0.35`, az anyagállapot egyezik az analitikus megoldással.
+- A szigorú helyi dokumentációs build mindkét ellenőrzése és a `git diff --check` sikeres.
+
+### Hatókör
+
+- A hullám- és diszperziómérés homogén, egydimenziós referenciafeladatra vonatkozik. A 2D és 3D lefedettséget az affin patch-tesztek, a görbült geometria, a közvetlen SEM-összehasonlítás, a vegyes rendű hiperelasztikus feladatok és a kényszerezett tranziens próbák adják.
+- A GLL-mintaelrendezés, az explicit kvadratúra és a kényszerkezelés határait a korábbi szakaszok és a felhasználói útmutató rögzítik.

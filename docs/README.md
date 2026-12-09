@@ -47,7 +47,8 @@ GUI launch is omitted in checked examples; Gmsh views can still be constructed.
 The checked examples cover 3D elasticity/postprocessing, the exact linear scalar
 diffusion solution, an exact two-field mass system, a discrete eigenpair with
 mass normalization, and optional anisotropic energy/tangent conventions using
-Tensors. Existing illustrative fragments assume their documented surrounding
+Tensors. The Lazy SEM checks cover static diffusion, mixed Stokes, a periodic
+wave and a plastic bar with a load–unload–reload cycle. Existing illustrative fragments assume their documented surrounding
 model and are not silently treated as standalone scripts.
 
 The independent notebook runner under `test/run_tutorials.py` continues to test
