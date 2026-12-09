@@ -201,7 +201,8 @@ Arguments
 - `rhs` : scalar, vector, tensor field, or numeric vector
 - `weight` : optional quadrature weight or coefficient
 - `domain` : domain specification (`Ω` or `Γ`)
-- `gauss`: Gmsh integration-rule selection. `:full` uses `Gauss(2p+1)`.
+- `gauss`: integration-rule selection. `:auto` uses GLL for spectral fields
+  and full Gauss otherwise. `:full` uses `Gauss(2p+1)`.
   `:reduced` uses `CompositeGauss(max(1,2p-1))` on lines, quadrangles,
   and hexahedra, with `Gauss(max(1,2p-1))` on other shapes.
   Here `p` is the mesh element order. An integer offsets `2p+1`
@@ -219,9 +220,10 @@ function assemble_linear(
     g;
     weight = nothing,
     domain = nothing,
-    gauss = :full,
+    gauss = :auto,
     threads = :auto)
 
+    quadrature = _weakform_quadrature(gauss, P.basis === :spectral)
     num_threads = resolve_num_threads(threads)
     use_threads = num_threads > 1
 
@@ -285,8 +287,7 @@ function assemble_linear(
                 _, _, order, numNodes, _, _ =
                     gmsh.model.mesh.getElementProperties(et)
 
-                rule = _weakform_integration_rule(et, order, gauss)
-                intPoints, intWeights = gmsh.model.mesh.getIntegrationPoints(et, rule)
+                intPoints, intWeights, _ = _weakform_integration_points(et, order, quadrature)
 
                 numIntPoints = length(intWeights)
 

@@ -82,9 +82,39 @@ reduced_bc_data
 spectralTransformation
 ```
 
-Reduced quadrature (`reduced(expr)`) is distinct from reduced interpolation
-(`reducedOrder=true`). Spectral support currently covers lines and complete
-quadrangles; consult `spectralTransformation` for unsupported combinations.
+### Lazy SEM quadrature
+
+Set `basis=:spectral` when defining a field on a mesh of lines or complete
+quadrangles. The default `gauss=:auto` rule in weak-form integrals uses
+Gauss–Lobatto–Legendre (GLL) quadrature with `p+1` points per axis, where `p`
+is the element order. The ordinary Lagrange basis functions and geometry
+are evaluated at these points. `solveField` applies the spectral basis
+transformation and returns a field in the ordinary global representation.
+
+```julia
+using LowLevelFEM
+
+line_mesh(n=4, order=3)
+U = Field([Material("body")]; type=:ScalarField, dim=1,
+          fieldName=:u, basis=:spectral)
+K = ∫(Grad(U) ⋅ Grad(U))
+f = ∫(U ⋅ 1.0; Γ="right")
+support = [BoundaryCondition("left"; field=U, u=0.0)]
+u = solveField(K, f; support)
+```
+
+The automatic rule applies to linear, bilinear and nonlinear weak forms,
+including `Potential`, on volumes and boundaries. It works with CSC assembly,
+`AssemblyCache` and the IJV option for bilinear forms. Nodal and elementwise
+coefficients are interpolated from their Gmsh-node values at the quadrature
+points. GLL material-history storage is planned separately.
+
+Use `gauss=:full` to select the usual Gauss rule with the spectral field, or
+pass `gauss=:reduced`, an integer offset, or a Gmsh rule string. Compound
+operators also accept `full(...)` and `reduced(...)` annotations. The GLL
+rule is exact through degree `2p-1` per reference axis. For highly varying
+coefficients, curved geometry or nonlinear responses, compare against a
+higher-order rule when quadrature accuracy matters.
 
 ## Transient integration
 

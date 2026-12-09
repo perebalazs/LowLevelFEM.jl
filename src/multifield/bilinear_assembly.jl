@@ -1,4 +1,4 @@
-# Shared quadrature selection for weak-form matrix and load assembly.
+# Shared quadrature selection for linear, bilinear and nonlinear weak forms.
 function _weakform_integration_rule(et::Integer, order::Integer, gauss)
     gauss isa AbstractString && return gauss
 
@@ -18,6 +18,23 @@ function _weakform_integration_rule(et::Integer, order::Integer, gauss)
     end
 
     return "Gauss" * string(gorder)
+end
+
+function _weakform_quadrature(gauss, spectral::Bool)
+    gauss === :auto && return spectral ? :gll : :full
+    gauss === :gll && !spectral &&
+        throw(ArgumentError("GLL quadrature requires a test or trial field with basis=:spectral."))
+    return gauss
+end
+
+function _weakform_integration_points(et::Integer, order::Integer, gauss)
+    if gauss === :gll
+        points, weights = _sem_gll_quadrature(et, order)
+        return points, weights, :gll
+    end
+    rule = _weakform_integration_rule(et, order, gauss)
+    points, weights = gmsh.model.mesh.getIntegrationPoints(et, rule)
+    return points, weights, String(rule)
 end
 
 mutable struct OperatorWorkspace
@@ -227,6 +244,8 @@ function compute_element_geometry!(
                 Jk = jacobian_smatrix(Jac, first_col)
                 jacDet[k] = abs(det(Jk))
             end
+        elseif edim == 0
+            jacDet[k] = 1.0
         elseif edim == 1
             measure2 = 0.0
             for i in 1:dim
@@ -419,7 +438,7 @@ function assemble_element_matrix_with_geometry!(
                     mul!(dha, invJk, gha)
                 end
             end
-        else
+        elseif edim > 0
             Jk = @view Jac[1:dim, 3k-2:3k]
             Jtan = Matrix(Jk[:, 1:edim])
             Gtan = Jtan * inv(Jtan' * Jtan)
@@ -1087,7 +1106,7 @@ end
                       coefficient::Union{Number,ScalarField}=1.0, 
                       weight=nothing, 
                       domain=nothing,
-                      gauss=:full)
+                      gauss=:auto)
 
 Assemble the sparse matrix corresponding to the bilinear form
 
@@ -1157,8 +1176,10 @@ Optional domain specification (`Ω` or `Γ`).
 
 `gauss`
 
-Select the Gmsh integration rule using the mesh element order `p`:
+Select the integration rule using the mesh element order `p`:
 
+- `:auto`: GLL for spectral weak forms, otherwise `Gauss(2p+1)`.
+- `:gll`: Gauss-Lobatto-Legendre with `p+1` points per axis.
 - `:full`: `Gauss(2p+1)`.
 - `:reduced`: `CompositeGauss(max(1,2p-1))` on lines, quadrangles,
   and hexahedra; `Gauss(max(1,2p-1))` on other element shapes.
@@ -1222,7 +1243,7 @@ function assemble_operator(
     coefficient::Union{Number,ScalarField,AbstractMatrix,AbstractVector}=1.0,
     weight=nothing,
     domain=nothing,
-    gauss=:full,
+    gauss=:auto,
     assembly::Symbol=:csc,
     threads=:auto,
     I=nothing,
@@ -1234,10 +1255,7 @@ function assemble_operator(
     _entity_groups=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto)
 
-    gauss === :gll && error(
-        "assemble_operator: gauss=:gll must be requested through ∫ for a " *
-        "supported spectral bilinear form."
-    )
+    quadrature = _weakform_quadrature(gauss, Pu.basis === :spectral || Ps.basis === :spectral)
 
     direct_csc = assembly === :csc
     num_threads = resolve_num_threads(threads)
@@ -1574,8 +1592,7 @@ function assemble_operator(
                         connectivity = elemNodeTags[itype]
                     end
    
-                    rule = _weakform_integration_rule(et, order, gauss)
-                    intPoints, intWeights = gmsh.model.mesh.getIntegrationPoints(et, rule)
+                    intPoints, intWeights, _ = _weakform_integration_points(et, order, quadrature)
                     numIntPoints = length(intWeights)
    
                     _, fun, _ = gmsh.model.mesh.getBasisFunctions(et, intPoints, "Lagrange")

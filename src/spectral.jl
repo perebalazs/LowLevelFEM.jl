@@ -9,7 +9,7 @@
 #      - 2D complete tensor-product Quadrangle elements                       #
 #      - Legendre-Gauss-Lobatto nodal basis                                   #
 #      - homogeneous polynomial order                                         #
-#      - experimental GLL quadrature for the bilinear form P ⋅ P              #
+#      - GLL quadrature through the shared weak-form assemblers              #
 #                                                                             #
 #  The ordinary LowLevelFEM/Gmsh Lagrange space remains the global storage    #
 #  space. Only the solver-side spectral space is compact.                     #
@@ -1999,8 +1999,7 @@ end
 
 Basis-specific metadata cached by a spectral [`Problem`](@ref). The large
 solver transformations themselves are stored once in `P.approximation.T` and
-`P.approximation.R`; this object keeps the GLL topology and element data needed
-by quadrature and diagnostics.
+`P.approximation.R`; this object keeps the GLL topology for diagnostics.
 """
 struct SpectralData
     dimension::Int
@@ -2014,13 +2013,6 @@ struct SpectralData
     active_dofs::Vector{Int}
     global_dofs::Int
     spectral_dofs::Int
-
-    # Compact internal data retained for GLL quadrature. The temporary
-    # transformation build cache (including local Te/Re matrices and node
-    # dictionaries) is deliberately not retained.
-    elements::Vector{NamedTuple}
-    integration_cache::Dict{Int,Any}
-    node_coordinates::Matrix{Float64}
 end
 
 function _sem_prepare_spectral_mesh(P::Problem)
@@ -2103,30 +2095,6 @@ function _build_spectral_approximation(
         reshape(copy(first_cache.ξGLL), :, 1) :
         copy(first_cache.localGLL)
 
-    integration_cache = Dict{Int,Any}()
-
-    for (et, cache) in data.type_cache
-        integration_cache[et] = (
-            nFem=cache.nFem,
-            nSem=cache.nSem,
-            n1=P.dim == 2 ? cache.n1 : cache.nSem,
-            ξGLL=copy(cache.ξGLL),
-            wGLL=copy(cache.wGLL),
-            localGLL=P.dim == 2 ?
-                copy(cache.localGLL) :
-                zeros(Float64, 0, 0)
-        )
-    end
-
-    node_coordinates = zeros(Float64, P.non, 3)
-
-    for (tag, xyz) in data.nodeCoord
-        i = Int(tag)
-        node_coordinates[i, 1] = xyz[1]
-        node_coordinates[i, 2] = xyz[2]
-        node_coordinates[i, 3] = xyz[3]
-    end
-
     spectral_data = SpectralData(
         P.dim,
         data.order,
@@ -2138,10 +2106,7 @@ function _build_spectral_approximation(
         UInt64[elem.tag for elem in data.elements],
         active,
         ndofs(P),
-        numbered.count * P.pdim,
-        data.elements,
-        integration_cache,
-        node_coordinates
+        numbered.count * P.pdim
     )
 
     return T, R, spectral_data, inverse_error
@@ -2297,465 +2262,30 @@ end
 
 
 # =============================================================================
-# Experimental GLL quadrature
+# GLL quadrature for the shared weak-form assemblers
 # =============================================================================
 
 """
-    _sem_restriction_matrix(P, data, numbered)
+    _sem_gll_quadrature(element_type, order)
 
-Construct the full field restriction directly in CSC format from already
-prepared spectral mesh data. This helper is retained for diagnostic/on-demand
-paths; cached spectral Problems normally reuse `P.approximation.R` instead.
+Return the tensor-product GLL rule with `order + 1` points per axis. The first
+reference coordinate varies fastest, as in the local spectral connectivity.
+Points use Gmsh's three-coordinate layout. A point element has unit measure.
 """
-function _sem_restriction_matrix(
-    P::Problem,
-    data,
-    numbered
-)
-    Rnode = _sem_nodal_restriction(P, data, numbered)
-    return _sem_expand_components(Rnode, P.pdim)
-end
-
-
-"""
-    _sem_gll_reference_points_3d(P, cache)
-
-Return the local GLL points in the three-coordinate layout expected by Gmsh.
-"""
-function _sem_gll_reference_points_3d(
-    P::Problem,
-    cache
-)
-    points = zeros(Float64, 3 * cache.nSem)
-
-    if P.dim == 1
-        @inbounds for q in 1:cache.nSem
-            points[3q - 2] = cache.ξGLL[q]
-        end
-
-    elseif P.dim == 2
-        @inbounds for q in 1:cache.nSem
-            points[3q - 2] = cache.localGLL[q, 1]
-            points[3q - 1] = cache.localGLL[q, 2]
-        end
-
-    else
-        error(
-            "GLL quadrature: dimension $(P.dim) is not yet implemented. " *
-            "Supported dimensions are 1 and 2."
-        )
+function _sem_gll_quadrature(element_type::Integer, order::Integer)
+    name, dim, _, nodes, _, primary = gmsh.model.mesh.getElementProperties(element_type)
+    dim == 0 && return (zeros(3), [1.0])
+    if !(1 <= dim <= 3 && primary == 2^dim && nodes == (order + 1)^dim)
+        throw(ArgumentError("GLL quadrature requires complete tensor-product elements, got $name."))
     end
 
-    return points
-end
-
-
-"""
-    _sem_geometry_gradients_at_gll(P, element_type, cache)
-
-Evaluate the original Gmsh geometry basis gradients at the GLL points. The
-returned matrix has one column per GLL point and uses the same `3*numNodes`
-row layout as the ordinary LowLevelFEM element kernel.
-"""
-function _sem_geometry_gradients_at_gll(
-    P::Problem,
-    element_type::Integer,
-    cache
-)
-    points =
-        _sem_gll_reference_points_3d(
-            P,
-            cache
-        )
-
-    ncomp, dfun, _ =
-        gmsh.model.mesh.getBasisFunctions(
-            Int(element_type),
-            points,
-            "GradLagrange"
-        )
-
-    ncomp == 3 ||
-        error(
-            "GLL quadrature: expected three reference-gradient components " *
-            "from Gmsh, got $ncomp."
-        )
-
-    return reshape(
-        Float64.(dfun),
-        3 * cache.nFem,
-        cache.nSem
-    )
-end
-
-
-"""
-    _sem_geometry_measure_at_gll(P, elem, cache, nodeCoord, grad, q)
-
-Return the physical integration measure at GLL point `q` using the original
-high-order Gmsh isoparametric geometry.
-"""
-@inline function _sem_geometry_measure_at_gll(
-    P::Problem,
-    elem,
-    cache,
-    nodeCoord,
-    grad,
-    q::Integer
-)
-    if P.dim == 1
-        dx_dξ = 0.0
-
-        @inbounds for a in 1:cache.nFem
-            x = nodeCoord[Int(elem.nodes[a]), 1]
-            dNa_dξ = grad[3a - 2, q]
-            dx_dξ += x * dNa_dξ
-        end
-
-        measure = abs(dx_dξ)
-
-    elseif P.dim == 2
-        dx_dξ = 0.0
-        dx_dη = 0.0
-        dy_dξ = 0.0
-        dy_dη = 0.0
-
-        @inbounds for a in 1:cache.nFem
-            node = Int(elem.nodes[a])
-            x = nodeCoord[node, 1]
-            y = nodeCoord[node, 2]
-
-            dNa_dξ = grad[3a - 2, q]
-            dNa_dη = grad[3a - 1, q]
-
-            dx_dξ += x * dNa_dξ
-            dx_dη += x * dNa_dη
-            dy_dξ += y * dNa_dξ
-            dy_dη += y * dNa_dη
-        end
-
-        measure =
-            abs(
-                dx_dξ * dy_dη -
-                dx_dη * dy_dξ
-            )
-
-    else
-        error(
-            "GLL quadrature: dimension $(P.dim) is not yet implemented."
-        )
+    ξ, w = _sem_gll(order)
+    indices = CartesianIndices(ntuple(_ -> length(ξ), dim))
+    points = zeros(3 * length(indices))
+    weights = ones(length(indices))
+    for (q, index) in enumerate(indices), d in 1:dim
+        points[3(q - 1) + d] = ξ[index[d]]
+        weights[q] *= w[index[d]]
     end
-
-    measure > 0.0 ||
-        error(
-            "GLL quadrature: singular geometry in element $(elem.tag) " *
-            "at local GLL point $q."
-        )
-
-    return measure
-end
-
-
-"""
-    _sem_gll_quadrature_weight(P, cache, q)
-
-Return the reference-domain tensor-product GLL quadrature weight for local
-spectral node `q`.
-"""
-@inline function _sem_gll_quadrature_weight(
-    P::Problem,
-    cache,
-    q::Integer
-)
-    if P.dim == 1
-        return cache.wGLL[q]
-
-    elseif P.dim == 2
-        i = mod(q - 1, cache.n1) + 1
-        j = div(q - 1, cache.n1) + 1
-        return cache.wGLL[i] * cache.wGLL[j]
-
-    else
-        error(
-            "GLL quadrature: dimension $(P.dim) is not yet implemented."
-        )
-    end
-end
-
-
-"""
-    _sem_domain_element_tags(P, domain)
-
-Return the element tags selected by a volume domain. `nothing` means that all
-domain elements of `P` are used. Boundary GLL integration is not yet
-implemented.
-"""
-function _sem_domain_element_tags(
-    P::Problem,
-    domain
-)
-    domain === nothing &&
-        return nothing
-
-    hasproperty(domain, :kind) &&
-    hasproperty(domain, :name) ||
-        error(
-            "GLL quadrature: unsupported domain specification $(typeof(domain))."
-        )
-
-    domain.kind === :Ω ||
-        error(
-            "GLL quadrature is currently implemented only for volume/domain " *
-            "integrals (Ω), not boundary integrals (Γ)."
-        )
-
-    gmsh.model.setCurrent(P.name)
-
-    dimTags =
-        gmsh.model.getEntitiesForPhysicalName(
-            domain.name
-        )
-
-    isempty(dimTags) &&
-        error(
-            "GLL quadrature: physical group \"$(domain.name)\" not found."
-        )
-
-    selected = Set{UInt64}()
-
-    for (edim, etag) in dimTags
-        edim == P.dim ||
-            error(
-                "GLL quadrature: Ω=\"$(domain.name)\" has dimension $edim, " *
-                "but problem.dim=$(P.dim)."
-            )
-
-        _, elemTags, _ =
-            gmsh.model.mesh.getElements(
-                edim,
-                etag
-            )
-
-        for tags in elemTags
-            for tag in tags
-                push!(selected, UInt64(tag))
-            end
-        end
-    end
-
-    isempty(selected) &&
-        error(
-            "GLL quadrature: no elements found in Ω=\"$(domain.name)\"."
-        )
-
-    return selected
-end
-
-
-"""
-    _spectral_gll_mass_matrix(P; domain=nothing)
-
-Assemble the unit-coefficient mass matrix of `P` with GLL quadrature in the
-spectral nodal basis and immediately pull it back to the ordinary LowLevelFEM
-global representation.
-
-The spectral-space matrix is diagonal. The returned `SystemMatrix` generally
-is not diagonal because it is represented in the ordinary Gmsh/Lagrange global
-storage basis:
-
-    M_global = R' * M_GLL * R
-
-The existing solver-side spectral transformation therefore recovers
-`M_GLL` (up to floating-point roundoff) without changing the `solveField` API.
-"""
-function _spectral_gll_mass_matrix(
-    P::Problem;
-    domain=nothing
-)
-    approximation = _ensure_approximation_data!(P)
-    spectral = _spectral_data(P)
-
-    selected =
-        _sem_domain_element_tags(
-            P,
-            domain
-        )
-
-    if selected !== nothing
-        available =
-            Set(
-                elem.tag for elem in spectral.elements
-            )
-
-        missing = setdiff(selected, available)
-
-        isempty(missing) ||
-            error(
-                "GLL quadrature: Ω=\"$(domain.name)\" contains elements that " *
-                "are not part of the spectral Problem."
-            )
-    end
-
-    d = P.pdim
-    nSpectralDofs = spectral.spectral_dofs
-    diagonal = zeros(Float64, nSpectralDofs)
-
-    grad_cache = Dict{Int,Matrix{Float64}}()
-    integrated_elements = 0
-
-    for ie in eachindex(spectral.elements)
-        elem = spectral.elements[ie]
-
-        selected !== nothing &&
-        !(elem.tag in selected) &&
-            continue
-
-        integrated_elements += 1
-
-        cache = spectral.integration_cache[elem.et]
-        sconn = spectral.spectral_connectivity[ie]
-
-        grad =
-            get!(grad_cache, elem.et) do
-                _sem_geometry_gradients_at_gll(
-                    P,
-                    elem.et,
-                    cache
-                )
-            end
-
-        @inbounds for q in 1:cache.nSem
-            measure =
-                _sem_geometry_measure_at_gll(
-                    P,
-                    elem,
-                    cache,
-                    spectral.node_coordinates,
-                    grad,
-                    q
-                )
-
-            w =
-                _sem_gll_quadrature_weight(
-                    P,
-                    cache,
-                    q
-                )
-
-            contribution = measure * w
-            spectral_node = sconn[q]
-            first_dof = (spectral_node - 1) * d
-
-            for comp in 1:d
-                diagonal[first_dof + comp] += contribution
-            end
-        end
-    end
-
-    integrated_elements > 0 ||
-        error(
-            "GLL quadrature: no spectral elements were selected for integration."
-        )
-
-    R = approximation.R
-
-    Mhat =
-        spdiagm(
-            0 => diagonal
-        )
-
-    Mglobal =
-        sparse(
-            transpose(R) *
-            Mhat *
-            R
-        )
-
-    dropzeros!(Mglobal)
-
-    return SystemMatrix(
-        Mglobal,
-        P,
-        P
-    )
-end
-
-
-"""
-    spectralIntegral(term::BilinearTerm; domain=nothing, weight=nothing,
-                     threads=:auto)
-
-Assemble a bilinear form with Gauss-Lobatto-Legendre quadrature.
-
-Current scope is deliberately narrow:
-
-- both test and trial fields must use `basis=:spectral`,
-- test and trial must be the same `Problem` instance,
-- only `Id(P) ⋅ Id(P)` is implemented,
-- only the unit coefficient is implemented,
-- additional `weight` factors are not yet implemented,
-- only volume/domain integration is implemented,
-- supported elements are the same 1D lines and complete 2D tensor-product
-  quadrangles supported by `spectralTransformation`.
-
-The GLL matrix is assembled in the compact spectral space and then immediately
-returned in the ordinary LowLevelFEM global representation so that existing
-solvers and boundary-condition handling remain unchanged.
-"""
-function spectralIntegral(
-    term::BilinearTerm;
-    domain=nothing,
-    weight=nothing,
-    threads=:auto
-)
-    Ps = term.a.P
-    Pu = term.b.P
-
-    Ps.basis === :spectral ||
-        error(
-            "GLL quadrature requires basis=:spectral on the test field."
-        )
-
-    Pu.basis === :spectral ||
-        error(
-            "GLL quadrature requires basis=:spectral on the trial field."
-        )
-
-    Ps === Pu ||
-        error(
-            "GLL quadrature currently supports only P ⋅ P with the same " *
-            "Problem instance on the test and trial sides."
-        )
-
-    term.a.op isa IdOp ||
-        error(
-            "GLL quadrature currently supports only P ⋅ P " *
-            "(identity operator on the test field)."
-        )
-
-    term.b.op isa IdOp ||
-        error(
-            "GLL quadrature currently supports only P ⋅ P " *
-            "(identity operator on the trial field)."
-        )
-
-    term.coef isa Number && isone(term.coef) ||
-        error(
-            "GLL quadrature currently supports only the unit-coefficient " *
-            "bilinear form P ⋅ P."
-        )
-
-    weight === nothing ||
-        error(
-            "GLL quadrature with an additional weight is not yet implemented."
-        )
-
-    # Accepted for API compatibility. The first implementation is serial; the
-    # expensive global transformation/assembly path can be optimized later.
-    _ = threads
-
-    return _spectral_gll_mass_matrix(
-        Pu;
-        domain=domain
-    )
+    return points, weights
 end

@@ -13,7 +13,7 @@ struct _NonlinearGeometryBatch
 end
 
 # Model name, problem dimension, entity dimension/tag, element type, rule.
-const _NonlinearGeometryKey = Tuple{String,Int,Int,Int,Int,String}
+const _NonlinearGeometryKey = Tuple{String,Int,Int,Int,Int,Union{String,Symbol}}
 const _NonlinearGeometryCache = Dict{_NonlinearGeometryKey,_NonlinearGeometryBatch}
 const _AssemblyPattern = Tuple{Problem,Problem,Union{Nothing,DomainSpec},
                                SparseMatrixCSC{Float64,Int},Union{Nothing,_AssemblyGroups}}
@@ -35,12 +35,12 @@ K2 = ∫(Grad(P) ⋅ k ⋅ Grad(P); Ω="body", cache=c1)
 The cache is populated on demand, keyed by the trial and test Problems and
 the integration domain. Each assembly starts with zero numerical values;
 returned matrices are independent. Changes to coefficients, solution
-fields and Gauss rules do not invalidate the sparsity pattern. Clear the
+fields and integration rules do not invalidate the sparsity pattern. Clear the
 cache with `empty!(c1)` after remeshing within the same geometric entities.
 Changes to the entities in a physical group refresh the corresponding
 patterns automatically. Omitting `cache` (or passing `cache=nothing`) disables this
 cross-call cache. It cannot be combined with `csc_matrix` or IJV assembly.
-Specialized GLL and ContactGap matrix patterns are not supported. Pure
+Specialized ContactGap matrix patterns are not supported. Pure
 load-vector integrals accept the keyword but do not use a matrix pattern.
 
 By default, nonlinear weak forms also retain reference Jacobians,
