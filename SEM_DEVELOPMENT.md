@@ -108,3 +108,32 @@ A spektrális tesztek harmad- és negyedfokú 1D/2D elemeket, globális `T/R` tr
 
 - A spektrális fokszámcsökkentés legalább másodfokú, egyenletes rendű, konform és teljes tenzorszorzat-hálóra vonatkozik. A konformitás a közös éleken és lapokon megfelelő közös Gmsh-csomópontokat és konzisztens geometriai leképezést feltételez.
 - Az 5. szakaszban a spektrális transzformációt a meglévő koordinátarendszer- és kényszertranszformációkkal kell összehangolni. Külön ellenőrzendő az MPC és a periodikus peremfeltétel admisszibilis altere, a remote terhek leképezése, valamint a sajátérték- és a tranziens megoldók tömeg-, csillapítás- és merevségtranszformációja.
+
+## 5. szakasz · Kényszerek és megoldók
+
+- A `SEM` ág a `c14038ae` commitról, tiszta munkafáról indult.
+- Az MPC egyenlete a Gmsh-térben értelmezett `(T[slave,:] - T[master,:])*q = 0`. Ha `D` a Gmsh-reprezentánsokra vetít, minden megengedett `q`-ra `D*T*q = T*q`, ezért `R*D*T*q = q`. Ha `R*D*T` a GLL-térben egyszerű azonosítás, a megoldó a megfelelő GLL-koordinátákat azonosítja. Az elkészült bázis oszlopain ellenőrzi a Gmsh-egyenleteket, így a bázis pontosan a megengedett alteret feszíti ki. Általános esetben a meglévő MPC-elimináció oldja meg az egyenleteket. A megszorítás és a Dirichlet-adatok átvitele ugyanazokat a Gmsh-reprezentánsokat használja.
+- A teljes Dirichlet-nyomvonal értékét a mező rendjén interpoláljuk. Ha egy előírt csomóponti értékhez szabad GLL-koordináták is hozzájárulnak, a bázisban egy szabad koordinátát a csomóponti értékre cserélünk. Ez invertálható báziscsere, ezért a szabad tér és az előírt értékek átvihetők a statikus, modális és tranziens megoldókba.
+- A meglévő `u_global = Q*T*q` sorrendben a koordinátarendszer a csomópontokban forgat. A lokális komponenseket interpoláljuk és kényszerezzük. A Galerkin-vetítés a merevséget, a tömeget, a csillapítást és a terhet ugyanebbe a térbe viszi.
+- A külön távoli referenciapontok egységoszlopot kapnak. A multifield rendszerekben a megmaradó referenciaponti koordinátákat a prolongációból határozzuk meg. A restrikció ugyanis a referenciapontból olyan segédkoordinátát is kiértékelhet, amelynek nincs fizikai hatása. A meglévő merev forgatási leképezés a térfogati tömegből és merevségből állítja elő a forgási tehetetlenséget és a kapcsolt tagokat.
+- A tranziens megoldó a spektrális tömeget diagonálisan tárolja, ha a diagonálison kívüli elemek a két érintett csomóponti tömeghez mérve kerekítési nagyságrendűek. Így a meglévő diagonális megoldás használható kollokált esetben.
+
+### Módosított fájlok
+
+- `src/spectral.jl`, `src/multifield/reduction.jl`, `src/multifield/boundary_and_material.jl` – a GLL-térben azonosítható MPC-k, a csomóponti Dirichlet-koordináták, a távoli referenciapontok és az inaktív segédkoordináták kezelése.
+- `src/solve.jl`, `src/eigen.jl`, `src/transient.jl` – a közös kényszertranszformáció bekötése és a kollokált tömeg felismerése.
+- `test/test_spectral_constraints.jl`, `test/test_coordinate_reduction.jl`, `test/test_transient_remote.jl`, `test/runtests.jl` – periodikus, pontszerű és lokális kényszerek, távoli erő és nyomaték, valamint modális és tranziens regressziók.
+- `docs/src/reference/solution.md` – periodikus példa és a transzformációk használata.
+
+### Ellenőrzés
+
+- Célzott futás Julia 1.13.4-en, két Julia-szállal és `-O0` beállítással. 1009/1009 sikeres. A periodikus tesztek 2D teljes és csökkentett rendű éleket, valamint egy 3D-ben elforgatva párosított lapot vizsgálnak. A Gmsh-térben önállóan képzett nulltérből számolt sajátértékek egyeznek a spektrális eredményekkel.
+- Az egyedi Gmsh-csomóponti megtámasztás statikus, modális és időfüggő adatokkal is működik. A távoli csatolási próbák közvetlen erőt és nyomatékot, az eredő merev forgást, az előírt forgási időfüggvényt és a független redukált CDM-, HHT- és FDM-referenciákat is ellenőrzik.
+- A dokumentációból változtatás nélkül futtatott periodikus diffúziós példa `1e-12` abszolút toleranciával visszaadta a pontos megoldást.
+- A teljes `test/runtests.jl` regresszió ugyanebben a Julia-környezetben 16 699/16 699 ellenőrzésen ment át. A tesztösszesítő ideje 8 perc 11 másodperc.
+- `git diff --check` sikeres.
+
+### Fennmaradó kérdések és következő lépés
+
+- A periodikus MPC a Gmsh-ban definiált, magasabb rendű csomópontpárosítást használja. Az általános egyenlőségi kényszerek a szokásos eliminációt használják. Sűrűbbé váló kényszertranszformáció esetén a tömeg is csatolt maradhat.
+- A 6. szakasz következik. A teljes Lazy SEM validációt és a minimalista felhasználói példákat kell lezárni, különösen a hullámterjedési és tranziens pontosságot, illetve a GLL-ponti anyagállapot gyakorlati használatát.

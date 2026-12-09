@@ -2261,6 +2261,95 @@ function _sem_inverse_error(T, R)
     return norm(R * T - Isem, Inf)
 end
 
+# If the Gmsh representative map acts as a simple identification in GLL
+# coordinates, retain those coordinates. This preserves collocated mass on
+# matching periodic traces and single-master faces. Otherwise the shared MPC
+# elimination imposes the full nodal constraints on the spectral coordinates.
+function _sem_identify_mpc_dofs(T, R, constraints)
+    Gt = sparse(transpose(R * T))
+    indices, values = rowvals(Gt), nonzeros(Gt)
+    dofs = collect(axes(T, 2))
+    representative = similar(dofs)
+    tol = 100eps(Float64)
+    for j in dofs
+        root = 0
+        for k in nzrange(Gt, j)
+            v = values[k]
+            abs(v) <= tol && continue
+            (root == 0 && abs(v-1) <= tol) || return nothing
+            root = indices[k]
+        end
+        root != 0 || return nothing
+        representative[j] = root
+    end
+    representative[representative] == representative || return nothing
+    keep = findall(j -> representative[j] == j, dofs)
+    columns = zeros(Int, length(dofs))
+    columns[keep] .= eachindex(keep)
+    E = sparse(dofs, columns[representative], ones(length(dofs)), length(dofs), length(keep))
+    Tc = T * E
+    slave, master = first.(constraints), last.(constraints)
+    norm(Tc[slave, :] - Tc[master, :], Inf) <= tol || return nothing
+    return Tc, R[keep, :]
+end
+
+# Complete the usual restriction of whole Dirichlet traces when a prescribed
+# Gmsh value also depends on free GLL coordinates. Replace one free coordinate
+# by that physical nodal value; the change of coordinates is invertible.
+function _sem_dirichlet_basis(T, R, fixed, spectral_fixed)
+    isempty(spectral_fixed) && return T, R, Int[]
+    free, fixed_r, _ = reduced_bc_data(R, fixed, spzeros(size(R, 2)))
+    rows, _, values = findnz(T[spectral_fixed, free])
+    tol = 100eps(Float64)
+    pending = spectral_fixed[unique(rows[abs.(values) .> tol])]
+    available = trues(size(T, 2))
+    available[fixed_r] .= false
+    n = size(T, 2)
+
+    for dof in pending
+        indices, coefficients = findnz(T[dof, :])
+        k = argmax([available[j] ? abs(c) : 0.0 for (j, c) in zip(indices, coefficients)])
+        pivot, cp = indices[k], coefficients[k]
+        available[pivot] && abs(cp) > tol || continue
+        # x[pivot] = (u[dof] - sum(c[j]*x[j], j != pivot)) / cp.
+        E = spdiagm(0 => ones(n))
+        E[pivot, indices] = -coefficients / cp
+        E[pivot, pivot] = inv(cp)
+        T = T * E
+        Rnew = copy(R)
+        Rnew[pivot, :] = sparsevec([dof], [1.0], size(R, 2))
+        R = Rnew
+        available[pivot] = false
+    end
+    return T, R, pending
+end
+
+function _sem_check_dirichlet(T, fixed_r, Dr, rows, D)
+    isempty(rows) && return nothing
+    actual = T[rows, fixed_r] * Dr
+    all(isapprox.(actual, D; atol=1e-11, rtol=1e-9)) ||
+        throw(ArgumentError("The prescribed nodal values are incompatible with the spectral approximation and constraints."))
+    return nothing
+end
+
+# A congruence with the Gmsh/GLL interpolation matrices can leave roundoff
+# entries in a collocated mass. Use the existing diagonal transient solve
+# only when every coupling is negligible relative to the two nodal masses.
+function _sem_mass_storage(M::SparseMatrixCSC)
+    isdiag(M) && return M
+    d = Vector(diag(M))
+    all(x -> isfinite(x) && x > 0, d) || return M
+    scale = sqrt.(d)
+    rows, values = rowvals(M), nonzeros(M)
+    tol = 128eps(Float64)
+    for j in axes(M, 2), k in nzrange(M, j)
+        i = rows[k]
+        i == j && continue
+        abs(values[k]) <= tol * scale[i] * scale[j] || return M
+    end
+    return spdiagm(0 => d)
+end
+
 function _build_spectral_approximation(
     P::Problem;
     check::Bool=false
@@ -2270,12 +2359,20 @@ function _build_spectral_approximation(
 
     active = sort!(unique(Int.(allDoFs(P))))
     represented = _sem_active_rows(T)
-
-    represented == active ||
+    issubset(represented, active) ||
         error(
-            "spectralTransformation: represented global DOFs do not " *
-            "match allDoFs(P)."
+            "spectralTransformation: represented global DOFs are outside allDoFs(P)."
         )
+    # Lower-dimensional material groups can contribute independent remote
+    # reference nodes. Keep their nodal components as identity coordinates.
+    extra = setdiff(active, represented)
+    T, R = _append_independent_dofs(T, R, extra)
+    coordinates = numbered.coordinates
+    if !isempty(extra)
+        nodes = unique(cld.(extra, P.pdim))
+        xyz = [first(gmsh.model.mesh.getNode(node)) for node in nodes]
+        coordinates = vcat(coordinates, permutedims(hcat(xyz...)))
+    end
 
     inverse_error = check ? _sem_inverse_error(T, R) : nothing
 
@@ -2298,12 +2395,12 @@ function _build_spectral_approximation(
         copy(first_cache.ξGLL),
         copy(first_cache.wGLL),
         local_gll,
-        numbered.coordinates,
+        coordinates,
         numbered.connectivity,
         UInt64[elem.tag for elem in data.elements],
         active,
         ndofs(P),
-        numbered.count * P.pdim
+        size(T, 2)
     )
 
     return T, R, spectral_data, inverse_error
@@ -2390,8 +2487,11 @@ The transformation matrices are assembled directly in CSC format; no global
   elements are supported,
 - all domain elements must have the same polynomial order,
 - `reducedOrder=true` requires mesh order at least two and uses the next lower
-  GLL interpolation order on the original mesh,
-- spectral basis combined with MPCs is not yet implemented by the solver.
+  GLL interpolation order on the original mesh.
+
+Independent reference nodes included in the field retain their original
+coordinates. The solver applies MPCs to the Gmsh nodal values reconstructed by
+this intrinsic basis transformation.
 
 # Keyword arguments
 

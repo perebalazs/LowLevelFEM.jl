@@ -179,6 +179,13 @@ function _represented_rows(T::SparseMatrixCSC)
     return represented
 end
 
+function _append_independent_dofs(T, R, dofs)
+    isempty(dofs) && return T, R
+    columns = 1:length(dofs)
+    extra = sparse(dofs, columns, ones(Float64, length(dofs)), size(T, 1), length(dofs))
+    return hcat(T, extra), vcat(R, sparse(transpose(extra)))
+end
+
 """
     _initialize_reduced_approximation!(P)
 
@@ -211,29 +218,7 @@ function _initialize_reduced_approximation!(P::Problem)
         if !represented[i]
     ]
 
-    if !isempty(extra)
-        nfull = ndofs(P)
-        nextra = length(extra)
-
-        Te = sparse(
-            extra,
-            1:nextra,
-            ones(Float64, nextra),
-            nfull,
-            nextra
-        )
-
-        Re = sparse(
-            1:nextra,
-            extra,
-            ones(Float64, nextra),
-            nextra,
-            nfull
-        )
-
-        T = hcat(T, Te)
-        R = vcat(R, Re)
-    end
+    T, R = _append_independent_dofs(T, R, extra)
 
     P.approximation.T = T
     P.approximation.R = R
@@ -258,19 +243,11 @@ function _base_reduction(
     mpcs::Vector{MPC}
     )
 
-    if P.basis === :spectral
-        isempty(mpcs) ||
-            error(
-                "Approximation: spectral basis combined with MPCs " *
-                "is not yet implemented."
-            )
-
-        return _approximation_matrices(P)
-    end
+    P.basis === :spectral && isempty(mpcs) && return _approximation_matrices(P)
 
     master_dofs = _mpc_master_dofs(P, mpcs)
 
-    if !P.reducedOrder
+    if !_has_approximation(P)
 
         active =
             sort!(
@@ -327,28 +304,7 @@ function _base_reduction(
             if !represented[i]
         ]
 
-    isempty(extra) && return T, R
-
-    nfull = ndofs(P)
-    nextra = length(extra)
-
-    Te = sparse(
-        extra,
-        1:nextra,
-        ones(Float64, nextra),
-        nfull,
-        nextra
-    )
-
-    Re = sparse(
-        1:nextra,
-        extra,
-        ones(Float64, nextra),
-        nextra,
-        nfull
-    )
-
-    return hcat(T, Te), vcat(R, Re)
+    return _append_independent_dofs(T, R, extra)
 end
 
 """
@@ -381,7 +337,7 @@ function _apply_mpc_to_reduction(
     # Fast path for full-order fields
     # ------------------------------------------------------
 
-    if !P.reducedOrder
+    if !_has_approximation(P)
 
         # DOFs represented by the active material space
         represented = _represented_rows(T)
@@ -489,14 +445,17 @@ function _apply_mpc_to_reduction(
             )
     end
 
-    #constraints =
-    #    [
-    #        (i, rep[i])
-    #        for i in eachindex(rep)
-    #        if rep[i] != i
-    #    ]
-
     isempty(constraints) && return T, R
+
+    if P.basis === :spectral
+        # Restrict prescribed values and initial data through the same
+        # representatives used for the full nodal constraints.
+        n = length(rep)
+        representative = sparse(1:n, rep, ones(Float64, n), n, n)
+        R = R * representative
+        identified = _sem_identify_mpc_dofs(T, R, constraints)
+        identified === nothing || return identified
+    end
 
     # Final root masters are protected from elimination whenever possible.
     master_full =

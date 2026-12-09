@@ -186,7 +186,7 @@ end
 
 # Transfer compact prescribed rows through representative maps once, then
 # restrict only the constrained reduced rows. No ndof-by-n temporary is needed.
-function _transient_boundary_data(problems, offsets, mpc, R, support, t)
+function _transient_boundary_data(K, problems, offsets, mpc, T, R, support, t)
     histories = Matrix{Float64}[]
     masters = Int[]
     for (i, P) in enumerate(problems)
@@ -216,9 +216,11 @@ function _transient_boundary_data(problems, offsets, mpc, R, support, t)
             assigned[r] = true
         end
     end
+    T, R, verify = _solver_dirichlet_basis(K, T, R, fixed_eff)
     free, fixed_r, _ = reduced_bc_data(R, fixed_eff, spzeros(size(R, 2)))
     Dr = R[fixed_r, fixed_eff] * effective
-    return free, fixed_r, Dr
+    _sem_check_dirichlet(T, fixed_r, Dr, verify, view(effective, [rows[i] for i in verify], :))
+    return T, R, free, fixed_r, Dr
 end
 
 """
@@ -250,11 +252,6 @@ function prepare_transient_system(K0, M0, C0, rhs, U0, V0, n, dt;
         bc.problem === nothing || any(P -> P === bc.problem, problems) ||
             error("Transient: support refers to a field outside the system.")
     end
-    for P in problems
-        if P.basis === :spectral && any(cs -> cs.e1.model === P, coordSys)
-            error("Transient: coordSys + spectral basis on the same field is not yet implemented.")
-        end
-    end
     if K.problems === nothing
         basis = _build_coordinate_transformation(K.model, coordSys)
         Q = basis === nothing ? nothing : basis.T
@@ -263,18 +260,21 @@ function prepare_transient_system(K0, M0, C0, rhs, U0, V0, n, dt;
         Q = _build_multifield_coordinate_transformation(K, coordSys)
         T, R, prunable, protected = _multifield_mpc_transformation(K, mpc)
     end
+    T, R, free, fixed_r, Dr = _transient_boundary_data(K, problems, offsets, mpc, T, R, support, t)
     L = Q === nothing ? T : Q*T
     project(A) = _project_system_matrix(A, L)
     Kr = project(system_matrix_data(K0))
     Mr = M === nothing ? spzeros(size(Kr)...) : project(system_matrix_data(M0))
     Cr = C === nothing ? spzeros(size(Kr)...) : project(system_matrix_data(C0))
+    if M !== nothing && any(P -> P.basis === :spectral, problems)
+        Mr = _sem_mass_storage(Mr)
+    end
     F0 = _transient_values(rhs, K, Q, n)
     F = T' * F0
     initial = _transient_values(U0, K, Q, 1)
     u0 = Vector(R * @view(initial[:, 1]))
     v0 = V0 === nothing ? zeros(size(T, 2)) :
         Vector(R * @view(_transient_values(V0, K, Q, 1)[:, 1]))
-    free, fixed_r, Dr = _transient_boundary_data(problems, offsets, mpc, R, support, t)
     if K.problems !== nothing && !isempty(mpc)
         free = _remove_inactive_mpc_dofs((Kr, Mr, Cr), F, free, fixed_r, protected, prunable)
     end

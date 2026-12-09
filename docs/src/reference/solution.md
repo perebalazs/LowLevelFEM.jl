@@ -146,6 +146,45 @@ transformed mass matrix can have off-diagonal entries. Elementwise material
 fields also use the mesh-order GLL points. `spectralTransformation(P;
 details=true).order` reports the pressure interpolation degree `p-1`.
 
+### Spectral constraints and solvers
+
+Use the ordinary `support`, `mpc`, and `coordSys` arguments with spectral
+fields in `solveField`, `solveEigen`, `CDM`, `HHT`, and `FDM`. MPCs use the
+Gmsh nodal values reconstructed by the spectral basis. Periodic pairs
+follow the Gmsh high-order node map, including the orientation of a paired
+edge or face. For example, `structured_rect_mesh` already pairs the left
+and right edges.
+
+```julia
+structured_rect_mesh(n=2, order=3)
+P = Field([Material("body")]; type=:ScalarField, dim=2, fieldName=:p,
+          basis=:spectral)
+periodic = MPC(master="left", slave="right", field=P)
+support = [BoundaryCondition(side; field=P, p=1.0) for side in ("bottom", "top")]
+K = ∫(Grad(P) ⋅ Grad(P))
+f = ∫(P ⋅ 2.0)
+p = solveField(K, f; support, mpc=[periodic])
+```
+
+With `coordSys`, Dirichlet data and MPCs refer to local components. The
+spectral interpolation acts on those components, then the nodal coordinate
+map rotates them to global directions. Use `Global(f)` for loads given in
+global components. Dirichlet traces use the field's interpolation order.
+Prescribing a value at an individual Gmsh node also works when the node lies
+between GLL points. Eigenmodes satisfy the homogeneous versions of the
+prescribed conditions.
+
+Remote reference nodes keep their original nodal coordinates. For a rigid
+rotation, apply the existing `rigidRotationTransformation` to the static
+matrix and load, or to all operators and loads in a dynamic problem.
+Recover the physical displacement with `u + R*φ`, using the map from
+`rigidRotationMap`. See [the remote translation and rotation example](transient.md).
+
+Matching periodic traces can retain a diagonal spectral mass under GLL
+quadrature. The transient preparation recognizes diagonal mass up to
+roundoff. A reduced field, a general constraint, a varying local frame
+or an explicit Gauss rule can give a coupled mass matrix.
+
 ### GLL material fields
 
 Elementwise `ScalarField`, `VectorField` and `TensorField` constructors on a

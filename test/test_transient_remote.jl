@@ -1,16 +1,17 @@
 # A remote cross-section is described by translations u and rotations φ.
 # Only the displacement material carries physical mass; rotational inertia
 # and translation/rotation coupling must follow from the same rigid map.
-function transient_remote_fixture(dim)
+function transient_remote_fixture(dim; basis=:lagrange)
+    n, order = basis === :spectral ? (1, 3) : (2, 1)
     if dim == 2
-        structured_rect_mesh(n=2,rightRemote=true)
+        structured_rect_mesh(; n, order, rightRemote=true)
     else
-        structured_box_mesh(n=2,rightRemote=true)
+        structured_box_mesh(; n, order, rightRemote=true)
     end
     mat=Material("body",E=100.0,ν=0.25,ρ=1.0)
     materials=[mat,Material("rightremote")]
-    U=Field(materials,type=:VectorField,dim=dim,fieldName=:u)
-    Φ=Field(materials,type=dim == 2 ? :ScalarField : :VectorField,dim=dim,fieldName=:φ)
+    U=Field(materials; type=:VectorField,dim,fieldName=:u,basis)
+    Φ=Field(materials; type=dim == 2 ? :ScalarField : :VectorField,dim,fieldName=:φ,basis)
     mpc_u=MPC(master="rightremote",slave="right",field=U)
     mpc_φ=MPC(master="rightremote",slave="right",field=Φ)
     R=rigidRotationMap(mpc_u,mpc_φ)
@@ -31,7 +32,7 @@ function transient_remote_fixture(dim)
     G=physical_map[:,prepared.free]
     k,m,c=Matrix(G'*Ku.A*G),Matrix(G'*Mu.A*G),Matrix(G'*Cu.A*G)
     dt=0.1/sqrt(maximum(eigvals(Symmetric(k),Symmetric(m))))
-    return (;U,Φ,R,Ku,Mu,Cu,K,M,C,support,mpc,initial,physical_map,G,k,m,c,dt)
+    return (;U,Φ,R,Ku,Mu,Cu,K,M,C,support,mpc,initial,physical_map,G,k,m,c,dt,prepared)
 end
 
 function check_remote_kinematics(u,φ,fixture)
@@ -62,13 +63,33 @@ function check_remote_kinematics(u,φ,fixture)
     end
 end
 
-@testset "Transient remote translations and rotations (2D/3D)" begin
+@testset "Transient remote translations and rotations (2D/3D, $basis)" for basis in (:lagrange, :spectral)
     for dim in (2,3)
         with_test_gmsh() do
-            f=transient_remote_fixture(dim)
+            f=transient_remote_fixture(dim; basis)
             (;U,Φ,R,Ku,Mu,Cu,K,M,C,support,mpc,initial,G,k,m,c,dt)=f
             @test isposdef(Symmetric(m))
             @test norm(R.A)>0
+            if basis === :spectral
+                # Apply force and moment directly to the reference point
+                # through the explicit rigid map and the existing block solver.
+                F = SystemVector([∫(U⋅(dim == 2 ? [0.0,1.0] : [0.0,1.0,0.2]); Γ="rightremote"),
+                                  ∫(Φ⋅(dim == 2 ? 0.3 : [0.0,0.0,0.3]); Γ="rightremote")])
+                Z = SystemMatrix(spzeros(ndofs(U), ndofs(Φ)), Φ, U)
+                K0 = SystemMatrix([Ku Z; Z' SystemMatrix(spzeros(ndofs(Φ), ndofs(Φ)), Φ)])
+                H = rigidRotationTransformation(K0, R)
+                @test (H' * F).a ≈ F.a atol=1e-14
+                @test norm(F.a[1:ndofs(U)]) > 0
+                @test norm(F.a[ndofs(U)+1:end]) > 0
+                u, φ = solveField(H' * K0 * H, H' * F; support, mpc)
+                check_remote_kinematics(u, φ, f)
+                Tfree = f.prepared.T[:, f.prepared.free]
+                @test u.a + R.A * φ.a ≈ G * (k \ (Tfree' * F.a)) atol=1e-11
+
+                λ, modes = solveEigen(K, M; n=3, support, mpc, solver=:direct, output=:raw)
+                @test λ ≈ eigvals(Symmetric(k), Symmetric(m))[1:3] rtol=1e-10
+                test_eigen_residual(K.A, M.A, λ, modes; transform=Tfree)
+            end
             n=21
             t=collect(0:n-1)*dt
             base=∫(U⋅(dim == 2 ? [0.0,1.0] : [0.0,1.0,0.2]);Γ="right")
@@ -117,10 +138,10 @@ end
     end
 end
 
-@testset "Remote rotation prescribed by support ScalarField history" begin
+@testset "Remote rotation prescribed by support ScalarField history ($basis)" for basis in (:lagrange, :spectral)
     for dim in (2,3)
         with_test_gmsh() do
-            f=transient_remote_fixture(dim)
+            f=transient_remote_fixture(dim; basis)
             (;U,Φ,R,Ku,Mu,Cu,K,M,C,mpc,initial,dt)=f
             n=15
             t=collect(0:n-1)*dt
