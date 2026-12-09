@@ -1596,7 +1596,7 @@ function assemble_operator(
                     numIntPoints = length(intWeights)
    
                     _, fun, _ = gmsh.model.mesh.getBasisFunctions(et, intPoints, "Lagrange")
-                    h = reshape(fun, :, numIntPoints)
+                    h = _quadrature_basis(reshape(fun, :, numIntPoints), quadrature)
    
                     _, dfun, _ = gmsh.model.mesh.getBasisFunctions(et, intPoints, "GradLagrange")
                     ∇h = reshape(dfun, :, numIntPoints)

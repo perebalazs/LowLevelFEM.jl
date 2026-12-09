@@ -53,3 +53,32 @@ A spektrális tesztek harmad- és negyedfokú 1D/2D elemeket, globális `T/R` tr
 
 - A hexaéderek teljesek, konformak és egyenletes polinomrendűek. A globális tárolás a többi LLFEM-útvonalhoz hasonlóan folytonos, `1:P.non` Gmsh-számozást használ.
 - A 3. szakaszban az elementwise mezők mintavételi metaadata és a `nodesToElements`, mezőalgebra, térbeli deriválás, együttható-kiértékelés és kiírás útvonala következik. A tenzorszorzatú GLL-pontok és helyi rácssorrend mindhárom dimenzióban előállnak. Az előzményfüggő és az aktuális próbaállapot szétválasztását külön tesztelje egy terhelés–tehermentesítés–újraterhelés példa.
+
+## 3. szakasz · GLL-ponti elementwise mezők
+
+- A `SEM` ág a `49410e76` commitról, tiszta munkafáról indult.
+- `ScalarField`, `VectorField` és `TensorField` külön `sampling` mezőt kapott. A `:lagrange` a Gmsh-lokális sorrend, a `:gll` a tenzorszorzatú GLL-rács. A globális `a` tárolás Gmsh-sorrendű. Spektrális `Problem`-en a helyfüggő elementwise konstruktor közvetlenül a GLL-pontokban hívja meg a felhasználói függvényt. Nodal bemenetből a `nodesToElements` és a térbeli deriválás alapértelmezésben GLL-értékeket ad. Meglévő elementwise adatok mintavétele alapértelmezésben megmarad.
+- Az algebra a meglévő műveleteket használja. Az eredmény átveszi a mintavételt. Az eltérő mintavételű elementwise operandusokhoz explicit átmintavételezés kell. A GLL-deriválás a helyi GLL-bázist használja a Gmsh isoparametrikus geometriai Jacobi-mátrixával. Azonos fokú konform peremre a mező közvetlenül vihető át a helyi sorrend átrendezésével.
+- A gyenge alak összeállítója az azonos GLL-szabály pontindexével közvetlenül olvassa a tárolt anyagállapotot, súlyt, együtthatót vagy algoritmikus tangenst. A GLL-pontokra tárolt előzményváltozót eltérő kvadratúra mellett explicit átmintavételezni kell. A Gmsh-nézetek a megjelenítéskor konvertálnak, a `probe` közvetlenül a GLL-interpolánst használja. A `loadField` régi mezőfájloknál `:lagrange` mintavételt ad.
+- A teljes egytengelyű képlékenységi ciklusban a konvergens állapot a próbaértékelés bemenete. A próbaállapot új mezőkben keletkezik. A `copy` az elementwise értékblokkokat is másolja. A próbaállapot elfogadását a hívó végzi.
+
+### Módosított fájlok
+
+- `src/spectral.jl` – a GLL-mintavétel, az interpoláció, a lokális deriváltak és a pontbeli kiértékelés.
+- `src/general/fields.jl`, `field_calculus.jl`, `field_builders.jl`, `field_mapping.jl`, `src/operators.jl`, `src/nabla.jl` – a mintavétel végigvitele konstruktorokon, mezőalgebrán, másoláson, deriváláson és mezőtranszfereken.
+- `src/multifield/coefficients.jl`, `bilinear_assembly.jl`, `linear_assembly.jl`, `expressions.jl` és `src/nonlinearDSL.jl` – a tárolt GLL-értékek közvetlen kvadratúraponti használata.
+- `src/general/integration.jl`, `io.jl`, `postprocessing.jl`, `src/parameterintegration.jl` – integrálás, mezőfájlok és Gmsh-nézetek. `src/nonlinear.jl` – az `energyMaterial` válaszainak mintavétele. A `src/linear.jl`, `poisson.jl`, `extra.jl` és a régi nemlineáris kernelek Gmsh-sorrendű bemenetet kérnek.
+- `test/test_gll_fields.jl`, `test/test_spectral.jl`, `test/runtests.jl` – új GLL-mezőtesztek és explicit Gmsh-mintavétel abban a korábbi tesztben, amely a Gauss-felülírást ellenőrzi. `docs/src/reference/solution.md` – minimális képlékenységi példa.
+
+### Ellenőrzés
+
+- `test/test_gll_fields.jl` Julia 1.13.4-en, két Julia-szállal. 107/107 sikeres. A képlékenységi ciklus ellenőrzi a konvergens állapot megőrzését, a visszaterhelést és az algoritmikus tangens véges differenciás egyezését. Külön teszt ellenőrzi az `energyMaterial` GLL feszültségét és a gyenge alakban használt tangensét.
+- Önállóan lefutott a dokumentáció képlékenységi példája. Három ellenőrzés sikeres.
+- A `49410e76` verzióból ténylegesen mentett skalár-, vektor- és tenzormező betöltése 9/9 ellenőrzésen ment át. A régi mezők `sampling=:lagrange` értéket kaptak.
+- Teljes `test/runtests.jl` regresszió Julia 1.13.4-en, két Julia-szállal és `-O0` beállítással. 16 070/16 070 sikeres, a tesztösszesítő ideje 9 perc 14 másodperc.
+- `git diff --check`: sikeres.
+
+### Fennmaradó kérdések és következő lépés
+
+- A GLL-mintavétel a teljes tenzorszorzat-elemekre és konform, egyező fokú peremtranszferre terjed ki. A mintavételi rendet a tárolt elemazonosítókhoz tartozó aktív háló adja meg.
+- A következő szakasz a `basis=:spectral` és a `reducedOrder=true` összekapcsolása. A Q2/Q1 és Q3/Q2 feladatoknál a külön próbafüggvénybázis mellett a magasabb rendű integrálási szabályt és a kisebb rendű mezőnek ebben a szabályban történő kiértékelését kell együtt vizsgálni.

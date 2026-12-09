@@ -769,7 +769,8 @@ The linear-form entries contain equivalent nodal loads.
 `Ω` and `Γ` are mutually exclusive physical-group selectors. With neither,
 the field's material groups define the integration domain. `weight` is an
 additional numeric or nodal scalar-field factor. Field-valued coefficients may use nodal values or elementwise values at
-Gmsh nodes when their support covers the integration domain.
+Gmsh nodes when their support covers the integration domain. Elementwise
+GLL coefficients require the matching GLL integration rule.
 
 Use `c1 = AssemblyCache()` once outside a sequence of integrations and pass
 `cache=c1` explicitly to reuse structural CSC patterns for linear and

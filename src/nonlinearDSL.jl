@@ -490,7 +490,7 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                 nip=length(weights)
                 _,basis,_=gmsh.model.mesh.getBasisFunctions(et,points,"Lagrange")
                 _,gradbasis,_=gmsh.model.mesh.getBasisFunctions(et,points,"GradLagrange")
-                h=reshape(basis,:,nip)
+                h = _quadrature_basis(reshape(basis,:,nip), quadrature)
                 grad=reshape(gradbasis,:,nip)
                 # Populate the cache on the calling thread. Workers only read it.
                 geometry = if geometry_cache === nothing

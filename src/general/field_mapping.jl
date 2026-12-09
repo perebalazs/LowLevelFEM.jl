@@ -324,6 +324,7 @@ function elementsToNodes(
     S::Union{ScalarField,VectorField,TensorField}
     )
     isNodal(S) && return S
+    S.sampling === :gll && return elementsToNodes(_sem_convert_sampling(S, :lagrange))
 
     problem = S.model
     gmsh.model.setCurrent(problem.name)
@@ -458,7 +459,7 @@ end
 
 """
     nodesToElements(T::Union{ScalarField,VectorField,TensorField}; 
-                    onPhysicalGroup="")
+                    onPhysicalGroup="", sampling=:auto)
 
 Solves the element results `F` from the nodal results `T`.
 `T` can be ScalarField, VectorField or TensorField.
@@ -473,13 +474,22 @@ Types:
 - `T`: ScalarField, VectorField or TensorField
 - `F`: ScalarField, VectorField or TensorField
 - `onPhysicalGroup`: String
+
+With `sampling=:auto`, nodal inputs follow their Problem's basis and
+existing elementwise inputs keep their layout. Use `sampling=:gll` or
+`sampling=:lagrange` for an explicit elementwise conversion. GLL samples
+are ordered with the first reference coordinate varying fastest.
 """
 function nodesToElements(
     r::Union{ScalarField,VectorField,TensorField};
-    onPhysicalGroup=""
+    onPhysicalGroup="", sampling=:auto
     )
-    if isElementwise(r)
-        return r
+    if sampling === :auto
+        sampling = isNodal(r) ? _default_sampling(r.model) : r.sampling
+    end
+    _check_sampling(sampling, ())
+    if !isNodal(r)
+        return sampling === r.sampling ? r : _sem_convert_sampling(r, sampling)
     end
 
     problem = r.model
@@ -493,6 +503,7 @@ function nodesToElements(
         9
 
     nsteps = r.nsteps
+    gll_matrices = sampling === :gll ? Dict{Int,Matrix{Float64}}() : nothing
 
     ε = Vector{Matrix{Float64}}()
     numElem = Int[]
@@ -531,6 +542,14 @@ function nodesToElements(
                 sizehint!(ε, length(ε) + nelem)
                 sizehint!(numElem, length(numElem) + nelem)
 
+                M = if gll_matrices === nothing
+                    nothing
+                else
+                    get!(gll_matrices, elemTypes[i]) do
+                        _sem_sample_matrix(elemTypes[i], :gll)
+                    end
+                end
+
                 for j in 1:nelem
                     push!(numElem, Int(elemTags[i][j]))
 
@@ -560,7 +579,7 @@ function nodesToElements(
                         end
                     end
 
-                    push!(ε, e)
+                    push!(ε, M === nothing ? e : _sem_apply_sampling(e, M, ncomp))
                 end
             end
         end
@@ -574,8 +593,15 @@ function nodesToElements(
         nsteps,
         r.type,
         problem,
-        r.kind
+        r.kind,
+        sampling
     )
+end
+
+# Legacy kernels index original Gmsh nodes directly.
+function _lagrange_elements(f::_SampledField; onPhysicalGroup="")
+    f.sampling === :gll && throw(ArgumentError("This legacy kernel requires Gmsh-node values. Use the weak-form DSL for GLL samples or convert explicitly with nodesToElements(field; sampling=:lagrange)."))
+    return nodesToElements(f; onPhysicalGroup, sampling=:lagrange)
 end
 
 """
@@ -708,6 +734,9 @@ function elementsToElements(
     )
     isElementwise(S) ||
         error("elementsToElements: the source field must be elementwise.")
+
+    gll = S.sampling === :gll
+    grids = gll ? Dict{Int,NamedTuple}() : nothing
 
     isempty(onPhysicalGroup) &&
         error("elementsToElements: onPhysicalGroup must not be empty.")
@@ -944,7 +973,9 @@ function elementsToElements(
             targetElementTags,
             S.nsteps,
             S.type,
-            problem
+            problem,
+            S.kind,
+            S.sampling
         )
     end
     targetDim in (sourceDim, sourceDim - 1) ||
@@ -1133,6 +1164,14 @@ function elementsToElements(
             _, elementDimension, _, numberOfNodes, _, numberOfPrimaryNodes =
                 gmsh.model.mesh.getElementProperties(targetType)
 
+            target_grid = if gll
+                get!(grids, targetType) do
+                    _sem_grid_data(targetType)
+                end
+            else
+                nothing
+            end
+
             elementDimension == sourceDim - 1 ||
                 error(
                     "elementsToElements: unexpected target element " *
@@ -1177,6 +1216,17 @@ function elementsToElements(
                 if fieldIndex > 0
                     sourceValues = S.A[fieldIndex]
                     sourceConnectivityBlock = sourceBlock[fieldIndex]
+                    source_grid = if gll
+                        source_type = elementTypes[sourceConnectivityBlock]
+                        get!(grids, source_type) do
+                            _sem_grid_data(source_type)
+                        end
+                    else
+                        nothing
+                    end
+                    if gll && targetDim != 0 && target_grid.p != source_grid.p
+                        throw(ArgumentError("elementsToElements: a GLL trace requires matching source and target element orders."))
+                    end
                     localSourceElement =
                         sourceLocalElement[fieldIndex]
                     numberOfSourceNodes =
@@ -1198,10 +1248,16 @@ function elementsToElements(
                                 break
                             end
                         end
-                        sourceLocalNode == 0 && continue
+                        if sourceLocalNode == 0
+                            gll && throw(ArgumentError("elementsToElements: source and target GLL trace nodes do not match."))
+                            continue
+                        end
+                        if gll
+                            sourceLocalNode = source_grid.fem_to_grid[sourceLocalNode]
+                        end
 
                         targetOffset =
-                            (targetLocalNode - 1) * ncomp
+                            ((gll ? target_grid.fem_to_grid[targetLocalNode] : targetLocalNode) - 1) * ncomp
                         sourceOffset =
                             (sourceLocalNode - 1) * ncomp
                         for step in 1:S.nsteps
@@ -1216,6 +1272,8 @@ function elementsToElements(
                             end
                         end
                     end
+                elseif gll
+                    throw(ArgumentError("elementsToElements: target element $elementTag has no matching GLL source."))
                 end
 
                 push!(Aout, targetValues)
@@ -1238,7 +1296,8 @@ function elementsToElements(
         S.nsteps,
         S.type,
         problem,
-        :field
+        :field,
+        S.sampling
     )
 end
 
@@ -1312,19 +1371,19 @@ function expandTo3D(a::VectorField)
     if a.a == [;;]
         b = []
         for i in 1:length(a.numElem)
-            B = zeros(length(a.A[i]) ÷ 2 * 3, a.nsteps)
-            B[1:3:length(B), :] .= a.A[i][1:2:length(a.A[i]), :]
-            B[2:3:length(B), :] .= a.A[i][2:2:length(a.A[i]), :]
+            B = zeros(size(a.A[i], 1) ÷ 2 * 3, a.nsteps)
+            B[1:3:end, :] .= a.A[i][1:2:end, :]
+            B[2:3:end, :] .= a.A[i][2:2:end, :]
             push!(b, B)
         end
-        return VectorField(b, [;;], a.t, a.numElem, a.nsteps, :v3D, a.model)
+        return VectorField(b, [;;], a.t, a.numElem, a.nsteps, :v3D, a.model, :field, a.sampling)
     else
         non = problem.non
         nsteps = a.nsteps
         b = zeros(3non, nsteps)
         b[1:3:3non, :] = a.a[1:2:2non, :]
         b[2:3:3non, :] = a.a[2:2:2non, :]
-        return VectorField([], b, a.t, [], nsteps, :v3D, a.model)
+        return VectorField([], b, a.t, [], nsteps, :v3D, a.model, :field, a.sampling)
     end
 end
 
@@ -1348,19 +1407,19 @@ function projectTo2D(a::VectorField)
     if a.a == [;;]
         b = []
         for i in 1:length(a.numElem)
-            B = zeros(length(a.A[i]) ÷ 3 * 2, a.nsteps)
-            B[1:2:length(B), :] .= a.A[i][1:3:length(a.A[i]), :]
-            B[2:2:length(B), :] .= a.A[i][2:3:length(a.A[i]), :]
+            B = zeros(size(a.A[i], 1) ÷ 3 * 2, a.nsteps)
+            B[1:2:end, :] .= a.A[i][1:3:end, :]
+            B[2:2:end, :] .= a.A[i][2:3:end, :]
             push!(b, B)
         end
-        return VectorField(b, [;;], a.t, a.numElem, a.nsteps, :v2D, a.model)
+        return VectorField(b, [;;], a.t, a.numElem, a.nsteps, :v2D, a.model, :field, a.sampling)
     else
         non = problem.non
         nsteps = a.nsteps
         b = zeros(2non, nsteps)
         b[1:2:2non, :] = a.a[1:3:3non, :]
         b[2:2:2non, :] = a.a[2:3:3non, :]
-        return VectorField([], b, a.t, [], nsteps, :v2D, a.model)
+        return VectorField([], b, a.t, [], nsteps, :v2D, a.model, :field, a.sampling)
     end
 end
 

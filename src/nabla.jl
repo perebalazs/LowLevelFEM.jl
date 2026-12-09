@@ -3,6 +3,7 @@ export ∇
 @inline function _physical_gradient_new(J::AbstractVector{<:Real}, offset::Int,
                                         dim::Int, g1::Float64,
                                         g2::Float64, g3::Float64)
+    dim == 0 && return (0.0, 0.0, 0.0)
     a1 = J[offset + 1]
     a2 = J[offset + 2]
     a3 = J[offset + 3]
@@ -52,13 +53,14 @@ end
 """
     ∇(r::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
 
-Compute spatial derivatives at the element nodes and return an element-wise
+Compute spatial derivatives at the element sample points and return an element-wise
 field. This experimental implementation retrieves the Jacobians of all
 elements of a given type and entity in one Gmsh call and evaluates the field
 derivatives directly, without assembling element derivative matrices.
 
 Nodal input is converted to element-wise storage with `nodesToElements`, which
-preserves its values at the element nodes. Element-wise input is used directly,
+samples spectral fields at GLL points and other fields at Gmsh nodes. GLL
+input is differentiated using the GLL cardinal basis. Element-wise input is used directly,
 so discontinuities between adjacent elements are preserved. The result is
 always element-wise because derivatives can also be discontinuous between
 adjacent elements. For element-wise input, `r.numElem` defines the domain of
@@ -78,7 +80,11 @@ function ∇(rr::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
     problem = rr.model
     gmsh.model.setCurrent(problem.name)
 
-    r = isElementwise(rr) ? rr : nodesToElements(rr)
+    r = nodesToElements(rr)
+    if r.sampling === :gll && r isa VectorField && r.type === :v2D && problem.type !== :AxiSymmetric
+        r = expandTo3D(r)
+    end
+    gll_data = r.sampling === :gll ? Dict{Int,Tuple}() : nothing
     nsteps = r.nsteps
 
     mode, output_size = if r isa ScalarField && nabla == :grad
@@ -135,7 +141,13 @@ function ∇(rr::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
 
             et = Int(elemTypes[itype])
             dim_et, numNodes, nodeCoord = _get_props_cached(et)
-            grad_h, h = _get_basis_cached(et, nodeCoord, numNodes)
+            if gll_data === nothing
+                grad_h, h = _get_basis_cached(et, nodeCoord, numNodes)
+            else
+                nodeCoord, grad_h, h = get!(gll_data, et) do
+                    _sem_gll_calculus(et)
+                end
+            end
             nel = length(tags)
 
             jac_all, _, coord_all =
@@ -156,6 +168,8 @@ function ∇(rr::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
                 number_processed += 1
 
                 re = r.A[output_index]
+                gll_data !== nothing && size(re) != (numNodes*_field_components(r), nsteps) &&
+                    throw(DimensionMismatch("∇: incompatible GLL samples on element $elem."))
                 e = zeros(Float64, output_size * numNodes, nsteps)
                 jac_element_offset = (ie - 1) * 9 * numNodes
                 coord_element_offset = (ie - 1) * 3 * numNodes
@@ -302,10 +316,10 @@ function ∇(rr::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
               "contains $number_of_elements elements.")
 
     if mode === :vector_grad || mode === :axisymmetric_grad
-        return TensorField(values, [;;], r.t, numElem, nsteps, :tensor, problem)
+        return TensorField(values, [;;], r.t, numElem, nsteps, :tensor, problem, :field, r.sampling)
     elseif mode === :vector_div
-        return ScalarField(values, [;;], r.t, numElem, nsteps, :scalar, problem)
+        return ScalarField(values, [;;], r.t, numElem, nsteps, :scalar, problem, :field, r.sampling)
     else
-        return VectorField(values, [;;], r.t, numElem, nsteps, :v3D, problem)
+        return VectorField(values, [;;], r.t, numElem, nsteps, :v3D, problem, :field, r.sampling)
     end
 end

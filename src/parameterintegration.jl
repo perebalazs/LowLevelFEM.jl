@@ -41,7 +41,7 @@ function _parameter_element_field(f::_ParameterField, group)
         haskey(index, e) || throw(ArgumentError("Parameter integration: field does not cover physical group '$group' (missing element $e)."))
         index[e]
     end
-    return typeof(g)(g.A[selected], [;;], g.t, tags, g.nsteps, g.type, g.model, g.kind)
+    return typeof(g)(g.A[selected], [;;], g.t, tags, g.nsteps, g.type, g.model, g.kind, g.sampling)
 end
 
 # Only the accumulator owns new arrays. Input field blocks are read-only.
@@ -49,7 +49,7 @@ _parameter_weighted(x::Number, w, group) = w*x
 function _parameter_weighted(x::_ParameterField, w, group)
     f = _parameter_element_field(x, group)
     return typeof(f)([w .* A for A in f.A], [;;], copy(f.t), copy(f.numElem),
-                     f.nsteps, f.type, f.model, f.kind)
+                     f.nsteps, f.type, f.model, f.kind, f.sampling)
 end
 function _parameter_array_check(x)
     all(v -> v isa Union{Number,ScalarField}, x) ||
@@ -77,6 +77,7 @@ _parameter_accumulate(a::Number, b::ScalarField, w, group) =
 
 function _parameter_accumulate(a::_ParameterField, b::_ParameterField, w, group)
     f = _parameter_element_field(b, group)
+    _check_field_sampling(a, f)
     typeof(a) === typeof(f) && a.model === f.model && a.type === f.type && a.kind === f.kind ||
         throw(ArgumentError("Parameter integration: incompatible field types or Problems."))
     a.nsteps == f.nsteps && a.t == f.t ||

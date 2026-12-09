@@ -11,6 +11,7 @@ Types:
 - `e`: ScalarField
 """
 function fieldError(S)
+    S.sampling === :gll && (S = nodesToElements(S; sampling=:lagrange))
     problem = S.model
     gmsh.model.setCurrent(problem.name)
     
@@ -283,6 +284,8 @@ Iz = integrate(prob, "body", f)
 function integrate(problem::Problem, phName::String, f::Union{Function,ScalarField}; step::Int64=1, order::Int64=0)
     gmsh.model.setCurrent(problem.name)
     is_elementwise = f isa ScalarField && f.a == [;;]
+    gll = f isa ScalarField && f.sampling === :gll
+    gll && order != 0 && throw(ArgumentError("integrate: GLL fields use their stored quadrature rule. Convert explicitly to choose a Gauss order."))
     # In the usual case, the element order in the field is identical to the
     # Gmsh element order. Build a tag-to-field map only as a fallback for
     # reordered or partially overlapping elementwise fields.
@@ -313,10 +316,15 @@ function integrate(problem::Problem, phName::String, f::Union{Function,ScalarFie
             et = elementTypes[ii]
             elementName, dim, order1, numNodes::Int64, localNodeCoord, numPrimaryNodes = gmsh.model.mesh.getElementProperties(elementTypes[ii])
             qorder = order <= 0 ? order1 : order
-            intPoints, intWeights = gmsh.model.mesh.getIntegrationPoints(et, "Gauss" * string(qorder))
+            intPoints, intWeights = gll ? _sem_gll_quadrature(et, order1) :
+                gmsh.model.mesh.getIntegrationPoints(et, "Gauss" * string(qorder))
             numIntPoints = length(intWeights)
-            comp, fun, ori = gmsh.model.mesh.getBasisFunctions(et, intPoints, "Lagrange")
-            h = reshape(fun, :, numIntPoints)
+            h = if gll
+                nothing
+            else
+                _, fun, _ = gmsh.model.mesh.getBasisFunctions(et, intPoints, "Lagrange")
+                reshape(fun, :, numIntPoints)
+            end
             #nnet = zeros(Int, length(elementTags[ii]), numNodes)
             # Batched geometric data for the current geometric entity only.
             # The returned data follow the same element order as `getElements`
@@ -365,6 +373,8 @@ function integrate(problem::Problem, phName::String, f::Union{Function,ScalarFie
                 end
 
                 fieldValues = is_elementwise ? f.A[fieldIdx] : nothing
+                gll && size(fieldValues,1) != numIntPoints &&
+                    throw(DimensionMismatch("integrate: GLL sample count does not match element $elem."))
 
                 gidx = l - 1
 
@@ -400,6 +410,8 @@ function integrate(problem::Problem, phName::String, f::Union{Function,ScalarFie
                     ff = 0.0
                     if f isa Function
                         ff = f(x, y, z)
+                    elseif gll
+                        ff = fieldValues[j, step]
                     elseif is_elementwise
                         @simd for k in 1:numNodes
                             ff += h[k, j] * fieldValues[k, step]
@@ -518,7 +530,7 @@ function integrate(s::Union{ScalarField,VectorField,TensorField})
         for e in eachindex(s.A)
             time_integral!(A[e], s.t, s.A[e]; s0=s0)
         end
-        return T(A, [;;], s.t, s.numElem, s.nsteps, s.type, s.model)
+        return T(A, [;;], s.t, s.numElem, s.nsteps, s.type, s.model, :field, s.sampling)
 
     else
         error("∫t: internal error")

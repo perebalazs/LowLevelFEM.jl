@@ -296,7 +296,7 @@ function assemble_linear(
                         et, intPoints, "Lagrange"
                     )
 
-                h = reshape(fun, :, numIntPoints)
+                h = _quadrature_basis(reshape(fun, :, numIntPoints), quadrature)
 
                 _, dfun, _ =
                     gmsh.model.mesh.getBasisFunctions(

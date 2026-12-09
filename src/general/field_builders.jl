@@ -158,9 +158,9 @@ function getEigenVectors(A::TensorField)
                 push!(c3, h3)
             end
             a = [;;]
-            return VectorField(c1, a, A.t, A.numElem, A.nsteps, :v3D, A.model), 
-            VectorField(c2, a, A.t, A.numElem, A.nsteps, :v3D, A.model), 
-            VectorField(c3, a, A.t, A.numElem, A.nsteps, :v3D, A.model)
+            return VectorField(c1, a, A.t, A.numElem, A.nsteps, :v3D, A.model, :field, A.sampling),
+            VectorField(c2, a, A.t, A.numElem, A.nsteps, :v3D, A.model, :field, A.sampling),
+            VectorField(c3, a, A.t, A.numElem, A.nsteps, :v3D, A.model, :field, A.sampling)
         else
             error("getEigenVectors(A::TensorField): A is not a TensorField.")
         end
@@ -215,9 +215,9 @@ function getEigenValues(A::VectorField)
                 push!(c3, h3)
             end
             a = [;;]
-            return ScalarField(c1, a, A.t, A.numElem, A.nsteps, :scalar, A.model), 
-            ScalarField(c2, a, A.t, A.numElem, A.nsteps, :scalar, A.model), 
-            ScalarField(c3, a, A.t, A.numElem, A.nsteps, :scalar, A.model)
+            return ScalarField(c1, a, A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling),
+            ScalarField(c2, a, A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling),
+            ScalarField(c3, a, A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling)
         else
             error("getEigenValues(A::VectorField): A is not a VectorField.")
         end
@@ -1253,8 +1253,8 @@ function _transverse_frame_fields(v::VectorField, priority; curve::Bool)
         end
         first_values[e], second_values[e] = a, b
     end
-    return VectorField(first_values, [;;], [0.0], copy(v.numElem), 1, :v3D, v.model),
-           VectorField(second_values, [;;], [0.0], copy(v.numElem), 1, :v3D, v.model)
+    return VectorField(first_values, [;;], [0.0], copy(v.numElem), 1, :v3D, v.model, :field, v.sampling),
+           VectorField(second_values, [;;], [0.0], copy(v.numElem), 1, :v3D, v.model, :field, v.sampling)
 end
 
 function normalVector1D(problem::Problem, phName::String)

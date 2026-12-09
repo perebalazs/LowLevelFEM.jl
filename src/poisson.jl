@@ -60,7 +60,7 @@ function stiffnessMatrixPoissonAllInOne(problem::Problem; coefficient::Union{Num
     if coefficient isa Number
         p = coefficient
     else
-        p = nodesToElements(coefficient)
+        p = _lagrange_elements(coefficient)
         pa = Dict(zip(p.numElem, p.A))
     end
 
@@ -180,7 +180,7 @@ end
 # --- internal helpers ---------------------------------------------------------
 
 @inline function _build_elemwise_coeff_dict_(coefficient::ScalarField)
-    p = nodesToElements(coefficient)               # elementwise
+    p = _lagrange_elements(coefficient)               # elementwise
     return p, Dict(zip(p.numElem, p.A))            # elemTag => nodal coeff vector(s)
 end
 
@@ -1346,7 +1346,7 @@ function loadTensor(
             return TensorField([], reshape(fp, :, 1), [0.0], [], 1, :tensor, problem)
         end
     else
-        src_elem = nodesToElements(source)   # elemTag => 9-vector(s)
+        src_elem = _lagrange_elements(source)   # elemTag => 9-vector(s)
     end
 
     # --- integration ----------------------------------------------------------
@@ -1977,7 +1977,7 @@ function poissonMatrixVector(
     dof  = pdim * non
 
     # elementwise tensor field
-    S = nodesToElements(coefficient)
+    S = _lagrange_elements(coefficient)
     Se = Dict(zip(S.numElem, S.A))
 
     lengthOfIJV = estimateLengthOfIJV(problem)
@@ -2072,11 +2072,11 @@ function gradDivMatrixF(
     non  = problem.non
     dof  = pdim * non
 
-    Fe = nodesToElements(F)
+    Fe = _lagrange_elements(F)
     Fe_map = Dict(zip(Fe.numElem, Fe.A))
 
-    λ = coefficient isa Number ? coefficient : nodesToElements(coefficient)
-    Fe = nodesToElements(F)
+    λ = coefficient isa Number ? coefficient : _lagrange_elements(coefficient)
+    Fe = _lagrange_elements(F)
 
     lengthOfIJV = estimateLengthOfIJV(problem)
     I = Vector{Int}(undef, lengthOfIJV)
@@ -2165,11 +2165,11 @@ function poissonMatrixSymGradF(
     non  = problem.non
     dof  = pdim * non
 
-    Fe = nodesToElements(F)
+    Fe = _lagrange_elements(F)
     Fe_map = Dict(zip(Fe.numElem, Fe.A))
 
-    μ = coefficient isa Number ? coefficient : nodesToElements(coefficient)
-    Fe = nodesToElements(F)
+    μ = coefficient isa Number ? coefficient : _lagrange_elements(coefficient)
+    Fe = _lagrange_elements(F)
 
     lengthOfIJV = estimateLengthOfIJV(problem)
     I = Vector{Int}(undef, lengthOfIJV)
@@ -2281,7 +2281,7 @@ function internalForceTL(problem::Problem, P::TensorField)
     non  = problem.non
     dof  = pdim * non
 
-    Pe = nodesToElements(P)
+    Pe = _lagrange_elements(P)
     Pmap = Dict(zip(Pe.numElem, Pe.A))
 
     f = zeros(dof)
@@ -2376,7 +2376,7 @@ function externalTangentFollowerTL(
     non  = problem.non
     dof  = pdim * non
 
-    Fe = nodesToElements(F)
+    Fe = _lagrange_elements(F)
     Fmap = Dict(zip(Fe.numElem, Fe.A))
 
     Id = zeros(dim,dim)

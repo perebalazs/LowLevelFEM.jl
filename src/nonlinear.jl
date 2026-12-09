@@ -128,6 +128,7 @@ gmsh.finalize()
 ```
 """
 function ∇_old(rr::Union{VectorField, ScalarField, TensorField}; nabla=:grad)
+    rr.sampling === :gll && return ∇(rr; nabla)
     problem = rr.model
     gmsh.model.setCurrent(problem.name)
 
@@ -526,6 +527,7 @@ Element-wise input is first projected to nodal values, which can smooth jumps.
 For new field calculus use [`∇`](@ref) or [`∂x`](@ref) and [`∂y`](@ref).
 """
 function grad_xy(rr::ScalarField)
+    (rr.sampling === :gll || (isNodal(rr) && rr.model.basis === :spectral)) && return projectTo2D(∇(rr))
     problem = rr.model
     gmsh.model.setCurrent(problem.name)
 
@@ -2100,7 +2102,7 @@ function materialTangentMatrix(
     dof = pdim * problem.non
 
     # --- elementwise nodal F
-    Fe = nodesToElements(F)
+    Fe = _lagrange_elements(F)
     Fmap = Dict(zip(Fe.numElem, Fe.A))
 
     # --- preprocess constant / field C (old path)
@@ -2110,7 +2112,7 @@ function materialTangentMatrix(
         for Icart in CartesianIndices(C)
             cij = C[Icart]
             if cij isa ScalarField
-                ce = nodesToElements(cij)
+                ce = _lagrange_elements(cij)
                 Centry[Icart] = Dict(zip(ce.numElem, ce.A)) # elem => nodal array
             else
                 Centry[Icart] = Float64(cij)
@@ -2438,10 +2440,10 @@ function initialStressMatrix(
     Smap = nothing
     Cmap = nothing
     if stress !== nothing
-        Se = nodesToElements(stress)
+        Se = _lagrange_elements(stress)
         Smap = Dict(zip(Se.numElem, Se.A))
     else
-        Ce = nodesToElements(C)
+        Ce = _lagrange_elements(C)
         Cmap = Dict(zip(Ce.numElem, Ce.A))
     end
 
@@ -2765,11 +2767,11 @@ function internalForceVector(
     Pmap = nothing
     Fmap = nothing
     if P !== nothing
-        Pe = nodesToElements(P)
+        Pe = _lagrange_elements(P)
         Pmap = Dict(zip(Pe.numElem, Pe.A))
     else
         @assert F !== nothing
-        Fe = nodesToElements(F)
+        Fe = _lagrange_elements(F)
         Fmap = Dict(zip(Fe.numElem, Fe.A))
     end
 
@@ -3071,7 +3073,7 @@ function externalTangentFollower(
     @assert dim == 3 && pdim == 3
 
     # --- elementwise F
-    Fe   = nodesToElements(F)
+    Fe   = _lagrange_elements(F)
     Fmap = Dict(zip(Fe.numElem, Fe.A))
 
     #Id = Matrix{Float64}(I, 3, 3)
@@ -3430,7 +3432,7 @@ function loadVectorNew(problem, loads; F=nothing)
     Fe = nothing
     Fmap = nothing
     if F !== nothing
-        Fe = nodesToElements(F)
+        Fe = _lagrange_elements(F)
         Fmap = Dict(zip(Fe.numElem, Fe.A))
     end
 
@@ -3738,7 +3740,8 @@ const VOIGT3D = ((1, 1), (2, 2), (3, 3), (1, 2), (2, 3), (3, 1))
         if v isa Number
             v
         elseif v isa ScalarField
-            ve = isElementwise(v) ? v : nodesToElements(v)
+            ve = _pointwise_element(v, C.sampling)
+            _check_field_sampling(C, ve)
 
             if ve.nsteps != 1 && ve.nsteps != C.nsteps
                 error("energyMaterial: parameter nsteps must be 1 or equal to C.nsteps.")
@@ -3921,7 +3924,7 @@ function _energyMaterial(
             Ce.numElem,
             nsteps,
             :tensor,
-            problem
+            problem, :field, Ce.sampling
         )
     else
         nothing
@@ -3939,7 +3942,7 @@ function _energyMaterial(
                     Ce.numElem,
                     nsteps,
                     :scalar,
-                    problem
+                    problem, :field, Ce.sampling
                 )
             end
         end

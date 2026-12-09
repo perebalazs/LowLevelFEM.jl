@@ -2008,20 +2008,9 @@ function _sem_hex_type_data(element_type::Integer)
         throw(ArgumentError("spectralTransformation: expected a complete tensor-product hexahedron with (p+1)^3 nodes, got $name."))
     end
 
-    # Match the Gmsh reference positions to the equispaced tensor grid. This
-    # uses the element properties rather than a hard-coded connectivity order.
-    fem_coords = reshape(reference_coordinates, 3, nFem)
-    grid = range(-1.0, 1.0; length=n)
-    grid_indices = round.(Int, (fem_coords .+ 1) .* (p / 2)) .+ 1
-    if !all(i -> 1 <= i <= n, grid_indices) ||
-       !isapprox(fem_coords, grid[grid_indices]; atol=1e-12, rtol=0)
-        throw(ArgumentError("spectralTransformation: $name does not use a complete equispaced reference grid."))
-    end
-    linear = LinearIndices((n, n, n))
-    fem_to_grid = [linear[grid_indices[1, a], grid_indices[2, a], grid_indices[3, a]] for a in 1:nFem]
-    isperm(fem_to_grid) ||
-        throw(ArgumentError("spectralTransformation: $name has duplicate reference grid nodes."))
+    fem_to_grid = _sem_reference_permutation(name, dim, p, nFem, reference_coordinates)
     grid_to_fem = invperm(fem_to_grid)
+    grid = range(-1.0, 1.0; length=n)
 
     ξGLL, wGLL = _sem_gll(p)
     points, _ = _sem_tensor_gll(ξGLL, wGLL, 3)
@@ -2425,4 +2414,161 @@ function _sem_tensor_gll(ξ, w, dim)
         weights[q] *= w[index[d]]
     end
     return points, weights
+end
+
+
+# =============================================================================
+# Elementwise GLL samples
+# =============================================================================
+
+function _sem_reference_permutation(name, dim, p, nn, coordinates)
+    dim == 0 && return [1]
+    n = p + 1
+    grid = range(-1.0, 1.0; length=n)
+    reference = reshape(coordinates, dim, nn)
+    ranks = round.(Int, (reference .+ 1) .* (p / 2)) .+ 1
+    if !all(i -> 1 <= i <= n, ranks) || !isapprox(reference, grid[ranks]; atol=1e-12, rtol=0)
+        throw(ArgumentError("GLL sampling: $name does not use a complete equispaced reference grid."))
+    end
+    linear = LinearIndices(ntuple(_ -> n, dim))
+    perm = [linear[Tuple(view(ranks, :, a))...] for a in 1:nn]
+    isperm(perm) || throw(ArgumentError("GLL sampling: $name has duplicate reference grid nodes."))
+    return perm
+end
+
+function _sem_grid_data(et)
+    name, dim, p, nn, coordinates, primary = gmsh.model.mesh.getElementProperties(et)
+    if !(dim == 0 || (1 <= dim <= 3 && p >= 1 && primary == 2^dim && nn == (p+1)^dim))
+        throw(ArgumentError("GLL sampling requires a complete tensor-product element, got $name."))
+    end
+    return (; dim, p, nn, fem_to_grid=_sem_reference_permutation(name, dim, p, nn, coordinates))
+end
+
+function _sem_sample_matrix(et, sampling)
+    (; dim, p, fem_to_grid) = _sem_grid_data(et)
+    dim == 0 && return ones(1,1)
+    ξ, _ = _sem_gll(p)
+    grid = range(-1.0, 1.0; length=p+1)
+    to_gll = sampling === :gll
+    B = to_gll ? _sem_lagrange_matrix(grid, ξ) : _sem_lagrange_matrix(ξ, grid)
+    product = dim == 1 ? B : dim == 2 ? kron(B,B) : kron(B,B,B)
+    return to_gll ? product[:, fem_to_grid] : product[fem_to_grid, :]
+end
+
+function _sem_apply_sampling(values, M, components)
+    size(values, 1) == size(M, 2)*components ||
+        throw(DimensionMismatch("GLL sampling: element block size does not match the mesh element."))
+    out = Matrix{Float64}(undef, size(M, 1)*components, size(values, 2))
+    for i in 1:components
+        mul!(view(out, i:components:size(out,1), :), M, view(values, i:components:size(values,1), :))
+    end
+    return out
+end
+
+function _sem_convert_sampling(f::_SampledField, sampling)
+    gmsh.model.setCurrent(f.model.name)
+    matrices = Dict{Int,Matrix{Float64}}()
+    ncomp = _field_components(f)
+    A = map(f.numElem, f.A) do tag, values
+        et = first(gmsh.model.mesh.getElement(tag))
+        M = get!(matrices, et) do
+            _sem_sample_matrix(et, sampling)
+        end
+        _sem_apply_sampling(values, M, ncomp)
+    end
+    return typeof(f)(A, [;;], f.t, f.numElem, f.nsteps, f.type, f.model, f.kind, sampling)
+end
+
+@inline function _gll_defined_value(f::Function, x,y,z,t)
+    return applicable(f, x,y,z,t) ? f(x,y,z,t) : f(x,y,z)
+end
+@inline _gll_defined_value(c::Number, x,y,z,t) = c
+@inline _gll_defined_value(::Nothing, x,y,z,t) = 0.0
+
+function _gll_defined_field(T, problem, data, keys, layout, times)
+    definitions = map(data) do definition
+        values = map(key -> get(definition.values, key, nothing), keys)
+        evaluate(x,y,z,t) = map(f -> _gll_defined_value(f,x,y,z,t), values)
+        return definition.phName, evaluate
+    end
+    return _gll_sample_field(T, problem, definitions, length(keys), layout, times)
+end
+
+function _gll_sample_field(T, problem, definitions, ncomp, layout, times)
+    gmsh.model.setCurrent(problem.name)
+    blocks = Matrix{Float64}[]
+    tags = Int[]
+    for (group, evaluate) in definitions
+        for (dim, entity) in gmsh.model.getEntitiesForPhysicalName(group)
+            types, elem_tags, _ = gmsh.model.mesh.getElements(dim, entity)
+            for i in eachindex(types)
+                isempty(elem_tags[i]) && continue
+                et = types[i]
+                _, _, order, _, _, _ = gmsh.model.mesh.getElementProperties(et)
+                points, weights = _sem_gll_quadrature(et, order)
+                _, _, xyz = gmsh.model.mesh.getJacobians(et, points, entity)
+                nq = length(weights)
+                for (e, tag) in enumerate(elem_tags[i])
+                    block = Matrix{Float64}(undef, ncomp*nq, length(times))
+                    for q in 1:nq
+                        j = 3*((e-1)*nq+q)
+                        for k in eachindex(times)
+                            value = evaluate(xyz[j-2], xyz[j-1], xyz[j], times[k])
+                            length(value) == ncomp || throw(DimensionMismatch("GLL field initializer returned the wrong number of components."))
+                            block[ncomp*(q-1)+1:ncomp*q,k] .= value
+                        end
+                    end
+                    push!(blocks, block)
+                    push!(tags, tag)
+                end
+            end
+        end
+    end
+    allunique(tags) || throw(ArgumentError("GLL field initializer selected an element more than once."))
+    return T(blocks, [;;], times, tags, length(times), layout, problem, :field, :gll)
+end
+
+# Derivatives of the GLL cardinal basis at the GLL grid. The geometry
+# Jacobians are still evaluated using the original Gmsh geometry map.
+function _sem_gll_calculus(et)
+    (; dim, p, nn) = _sem_grid_data(et)
+    dim == 0 && return zeros(3), zeros(3,1), Diagonal([1.0])
+    ξ, w = _sem_gll(p)
+    bary = _sem_barycentric_weights(ξ)
+    D = zeros(length(ξ), length(ξ))
+    for i in eachindex(ξ), j in eachindex(ξ)
+        i == j && continue
+        D[i,j] = bary[j] / (bary[i] * (ξ[i] - ξ[j]))
+        D[i,i] -= D[i,j]
+    end
+    lattice = CartesianIndices(ntuple(_ -> length(ξ), dim))
+    linear = LinearIndices(lattice)
+    grad = zeros(3nn, nn)
+    for (k, q) in enumerate(lattice), d in 1:dim, j in eachindex(ξ)
+        a = linear[ntuple(i -> i == d ? j : q[i], dim)...]
+        grad[3*(a-1)+d,k] = D[q[d],j]
+    end
+    points, _ = _sem_tensor_gll(ξ,w,dim)
+    return points, grad, Diagonal(ones(nn))
+end
+
+function _probe_gll(f::_SampledField, x, y, z, step)
+    gmsh.model.setCurrent(f.model.name)
+    isempty(f.numElem) && throw(ArgumentError("probe: the GLL field has no elements."))
+    field_dim = gmsh.model.mesh.getElement(first(f.numElem))[3]
+    tag, et, _, u, v, w = gmsh.model.mesh.getElementByCoordinates(x,y,z,field_dim,false)
+    index = _probe_element_index(f, tag)
+    (; dim, p, nn) = _sem_grid_data(et)
+    values = reshape(view(f.A[index], :, step), _field_components(f), nn)
+    result = if dim == 0
+        copy(view(values, :, 1))
+    else
+        ξ, _ = _sem_gll(p)
+        coordinates = (u,v,w)
+        basis = ntuple(d -> vec(_sem_lagrange_matrix(ξ, [coordinates[d]])), dim)
+        weight = dim == 1 ? basis[1] : kron(reverse(basis)...)
+        values * weight
+    end
+    result = round.(result; digits=10)
+    return f isa ScalarField ? only(result) : f isa TensorField ? reshape(result, 3, 3) : result
 end

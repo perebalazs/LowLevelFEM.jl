@@ -97,7 +97,7 @@ end
         P = Field([Material("body")]; type=:ScalarField, dim=2, basis=:spectral)
         u = scalarField(P, "body", (x, y, z) -> 0.3 + x + y^2)
         v = scalarField(P, "body", (x, y, z) -> 1 - x + 2y)
-        c = nodesToElements(scalarField(P, "body", (x, y, z) -> 1 + x))
+        c = nodesToElements(scalarField(P, "body", (x, y, z) -> 1 + x); sampling=:lagrange)
         G = Grad(P)
         q = Nonlinear((g, a) -> a * (1 + dot(g, g)) * g)
         ψ = Potential((g, a) -> a * (dot(g, g)/2 + dot(g, g)^2/4))

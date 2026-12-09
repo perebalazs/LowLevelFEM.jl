@@ -111,8 +111,9 @@ on curved meshes, and matches shared GLL nodes using the Gmsh connectivity.
 The automatic rule applies to linear, bilinear and nonlinear weak forms,
 including `Potential`, on volumes and boundaries. It works with CSC assembly,
 `AssemblyCache` and the IJV option for bilinear forms. Nodal and elementwise
-coefficients are interpolated from their Gmsh-node values at the quadrature
-points. GLL material-history storage is planned separately.
+coefficients with `sampling=:lagrange` are interpolated from their Gmsh-node
+values. A coefficient with `sampling=:gll` is read directly at the selected
+GLL point.
 
 Use `gauss=:full` to select the usual Gauss rule with the spectral field, or
 pass `gauss=:reduced`, an integer offset, or a Gmsh rule string. Compound
@@ -120,6 +121,56 @@ operators also accept `full(...)` and `reduced(...)` annotations. The GLL
 rule is exact through degree `2p-1` per reference axis. For highly varying
 coefficients, curved geometry or nonlinear responses, compare against a
 higher-order rule when quadrature accuracy matters.
+
+### GLL material fields
+
+Elementwise `ScalarField`, `VectorField` and `TensorField` constructors on a
+spectral `Problem` sample their input directly at the GLL points. `∇`, `∂x`,
+`∂y` and `∂z` return GLL samples when applied to a nodal spectral solution.
+The ordinary field operators, component constructors and `mapScalarField`
+operate on these values and preserve their sampling layout. Nodal solution
+storage follows the global Gmsh ordering.
+
+This uniaxial return mapping uses linear isotropic hardening. Keep the
+converged fields as the input to each trial update and rebind them once the
+trial converges. `copy(field)` also copies the element value blocks if you
+need to modify a trial field through component assignment.
+
+```julia
+using LowLevelFEM
+
+line_mesh(n=2, order=3)
+U = Field([Material("body")]; type=:ScalarField, dim=1, basis=:spectral)
+E, H, σy = 100.0, 20.0, 5.0
+state = (plastic=ScalarField(U, "body", 0.0),
+         hardening=ScalarField(U, "body", 0.0))
+
+function trial(u, previous)
+    ε = ∂x(u)
+    σtrial = E*(ε - previous.plastic)
+    Δγ = mapScalarField(x -> max(x,0), abs(σtrial) - σy - H*previous.hardening)/(E+H)
+    plastic = previous.plastic + Δγ*mapScalarField(sign, σtrial)
+    hardening = previous.hardening + Δγ
+    σ = E*(ε - plastic)
+    Ct = mapScalarField(dγ -> dγ > 0 ? E*H/(E+H) : E, Δγ)
+    return (; plastic, hardening, σ, Ct)
+end
+
+u = scalarField(U, "body", (x,y,z) -> 0.125x^2)
+current = trial(u, state)
+G = Grad(U)
+r = ∫(G ⋅ current.σ)
+K = ∫(G ⋅ current.Ct ⋅ G)
+state = current
+```
+
+A GLL coefficient requires the matching GLL integration rule. For explicit
+resampling use `nodesToElements(field; sampling=:lagrange)` or `sampling=:gll`.
+Two elementwise inputs to a pointwise operation must use the same sampling.
+`elementsToElements` preserves the GLL layout, including traces onto
+conforming faces and edges of the same order. Gmsh element views and
+`elementsToNodes` evaluate the local interpolant at the original Gmsh nodes.
+`saveField` and `loadField` preserve the sample values and their layout.
 
 ## Transient integration
 
