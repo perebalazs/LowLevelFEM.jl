@@ -84,7 +84,11 @@ function ∇(rr::Union{ScalarField,VectorField,TensorField}; nabla=:grad)
     if r.sampling === :gll && r isa VectorField && r.type === :v2D && problem.type !== :AxiSymmetric
         r = expandTo3D(r)
     end
-    gll_data = r.sampling === :gll ? Dict{Int,Tuple}() : nothing
+    gll_data = if r.sampling === :gll
+        Dict{Int,Tuple{Vector{Float64},Matrix{Float64},Diagonal{Float64,Vector{Float64}}}}()
+    else
+        nothing
+    end
     nsteps = r.nsteps
 
     mode, output_size = if r isa ScalarField && nabla == :grad

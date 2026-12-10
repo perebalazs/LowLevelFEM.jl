@@ -645,6 +645,16 @@ function _project_system_matrix(A, T)
     if size(T, 1) == size(T, 2) && isdiag(T) && all(isone, diag(T))
         return A
     end
+    if A isa SparseMatrixCSC{Float64,Int} && T isa SparseMatrixCSC{Float64,Int}
+        n = size(T, 2)
+        if size(A) == (n, n) && size(T, 1) == n && T.colptr == 1:(n + 1)
+            p = @view rowvals(T)[1:n]
+            if all(isone, @view nonzeros(T)[1:n]) && isperm(p)
+                # T maps reduced column j to full-space row p[j].
+                return A[p, p]
+            end
+        end
+    end
     AT = A * T
     _shrink_csc!(AT)
     result = T' * AT

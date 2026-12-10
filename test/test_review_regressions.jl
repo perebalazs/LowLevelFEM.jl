@@ -72,6 +72,16 @@ end
     end
 end
 
+@testset "Review: sparse permutation projection" begin
+    A = sparse([1.0 2.0 0.0; 0.0 3.0 4.0; 5.0 0.0 6.0])
+    p = [2, 3, 1]
+    T = sparse(p, 1:3, ones(3))
+    @test LowLevelFEM._project_system_matrix(A, T) == A[p, p]
+
+    weighted = sparse(p, 1:3, [1.0, 0.5, 1.0])
+    @test LowLevelFEM._project_system_matrix(A, weighted) == weighted' * A * weighted
+end
+
 @testset "Review: authoritative symmetric triangles before projection" begin
     with_test_gmsh() do
         structured_rect_mesh(n=1,order=1)
