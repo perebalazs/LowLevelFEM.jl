@@ -3096,7 +3096,7 @@ function loadVector(problem, loads; F=nothing)
     Fe = nothing
     Fmap = nothing
     if F !== nothing
-        Fe = nodesToElements(F)
+        Fe = _lagrange_elements(F)
         Fmap = Dict(zip(Fe.numElem, Fe.A))
     end
 
@@ -3219,9 +3219,9 @@ function loadVector(problem, loads; F=nothing)
 
             nv = -normalVector(problem, name)
 
-            ex = VectorField(problem, [field(name, fx=1, fy=0, fz=0)])
-            ey = VectorField(problem, [field(name, fx=0, fy=1, fz=0)])
-            ez = VectorField(problem, [field(name, fx=0, fy=0, fz=1)])
+            ex = VectorField(problem, [field(name, fx=1, fy=0, fz=0)]; sampling=:lagrange)
+            ey = VectorField(problem, [field(name, fx=0, fy=1, fz=0)]; sampling=:lagrange)
+            ez = VectorField(problem, [field(name, fx=0, fy=0, fz=1)]; sampling=:lagrange)
 
             if p isa Number || p isa ScalarField
                 fx = elementsToNodes((nv ⋅ ex) * p)

@@ -265,7 +265,7 @@ View options affect visualization only, not the stored finite-element field.
 """
 function showStrainResults(E0, comp; name=comp, visible=false, smooth=true)
     #gmsh.fltk.openTreeItem("0Modules/Post-processing")
-    E = nodesToElements(E0)
+    E = nodesToElements(E0; sampling=:lagrange)
     problem = E.model
     gmsh.model.setCurrent(problem.name)
     gmsh.option.setNumber("Mesh.VolumeEdges", 0)
@@ -429,6 +429,9 @@ function showHeatFluxResults(q::VectorField; name="VectorField", visible=false, 
     end
 end
 
+@inline _von_mises(sx,sy,sz,sxy,syz,szx) =
+    sqrt(((sx-sy)^2+(sy-sz)^2+(sz-sx)^2)/2 + 3*(sxy^2+syz^2+szx^2))
+
 """
     showStressResults(S0::TensorField, comp::Symbol; 
                       name=comp, visible=false, smooth=false)
@@ -451,8 +454,13 @@ Types:
 - `tag`: Integer
 """
 function showStressResults(S0::TensorField, comp; name=comp, visible=false, smooth=false)
+    if S0.sampling === :gll && comp === :seqv
+        equivalent = mapScalarField(_von_mises, S0[1,1], S0[2,2], S0[3,3],
+                                    S0[2,1], S0[3,2], S0[1,3])
+        return showScalarResults(equivalent; name, visible, smooth)
+    end
     #gmsh.fltk.openTreeItem("0Modules/Post-processing")
-    S = nodesToElements(S0)
+    S = nodesToElements(S0; sampling=:lagrange)
     problem = S.model
     gmsh.model.setCurrent(problem.name)
     gmsh.option.setNumber("Mesh.VolumeEdges", 0)
@@ -488,7 +496,7 @@ function showStressResults(S0::TensorField, comp; name=comp, visible=false, smoo
                     sxy = σ[i][9j-7, jj]
                     syz = σ[i][9j-3, jj]
                     szx = σ[i][9j-6, jj]
-                    seqv[j] = √(((sx-sy)^2+(sy-sz)^2+(sz-sx)^2)/2. + 3*(sxy^2+syz^2+szx^2))
+                    seqv[j] = _von_mises(sx,sy,sz,sxy,syz,szx)
                 end
                 push!(σcomp, seqv)
             end
@@ -562,7 +570,11 @@ Types:
 - `tag`: Integer
 """
 function showHeatFluxResults(S0::VectorField, comp; name=comp, visible=false, smooth=true, factor=0)
-    S = nodesToElements(S0)
+    if S0.sampling === :gll && comp === :q
+        magnitude = norm(S0.type === :v2D ? expandTo3D(S0) : S0)
+        return showScalarResults(magnitude; name, visible, smooth, factor)
+    end
+    S = nodesToElements(S0; sampling=:lagrange)
     problem = S.model
     #gmsh.fltk.openTreeItem("0Modules/Post-processing")
     gmsh.model.setCurrent(problem.name)
@@ -662,7 +674,7 @@ function showHeatFluxResults(S0::VectorField, comp; name=comp, visible=false, sm
 end
 
 function showScalarResults(S0; name="ScalarField", visible=false, smooth=false, factor=0)
-    S = nodesToElements(S0)
+    S = nodesToElements(S0; sampling=:lagrange)
     problem = S.model
     #gmsh.fltk.openTreeItem("0Modules/Post-processing")
     gmsh.model.setCurrent(problem.name)
@@ -910,7 +922,7 @@ end
 
 function showOnSurface(field::ScalarField, phName::String; name=phName)
     s = elementsToNodes(field)
-    s = nodesToElements(s, onPhysicalGroup=phName)
+    s = nodesToElements(s; onPhysicalGroup=phName, sampling=:lagrange)
     view = showElementResults(s, name=name)
     return view
 end
@@ -991,6 +1003,7 @@ function plotOnBeam(
     gmsh.model.setCurrent(problem.name)
 
     s = elementsToElements(ss, onPhysicalGroup=phName)
+    s.sampling === :gll && (s = nodesToElements(s; sampling=:lagrange))
 
     # ------------------------------------------------------------------
     # 1) Get the 1D physical group

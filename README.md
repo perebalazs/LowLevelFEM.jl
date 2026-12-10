@@ -25,7 +25,7 @@ The package is suitable not only for classical structural mechanics problems, bu
 
 LowLevelFEM targets **engineers and researchers doing rapid prototyping** and transparent finite element development. Its primary goal is not extreme-scale HPC, but a direct and inspectable mapping from weak forms and engineering formulations to working code.
 
-Currently, LowLevelFEM uses Gmsh Lagrange basis functions. Hierarchical, spectral, and NURBS bases are not yet part of the current implementation. In practice this is rarely a limitation for classical structural and thermal engineering problems.
+LowLevelFEM uses Gmsh Lagrange basis functions by default. Hierarchical and NURBS bases are not yet part of the current implementation. In practice this is rarely a limitation for classical structural and thermal engineering problems.
 
 Where a choice exists between mathematical generality and straightforward,
 inspectable formulas, LowLevelFEM favors the latter — consistent with its
@@ -64,10 +64,11 @@ LowLevelFEM supports two complementary workflows. **Engineering analyses** can s
 
 - **Explicit finite element fields:** user-defined scalar, vector, and tensor fields; nodal and elementwise representations with direct access to their numerical values.
 - **Operator-based formulation:** express linear and bilinear weak forms through differential operators (`Grad`, `SymGrad`, divergence, curl, and related field calculus), constitutive coefficients, and the integration operator `∫`. Examples include beam and shell models.
+- **Spectral element method (SEM):** `basis=:spectral` enables Gauss–Lobatto–Legendre (GLL) quadrature and elementwise GLL fields on meshes of lines, complete quadrilaterals, and complete hexahedra of uniform polynomial order. See the [SEM guide](docs/src/reference/solution.md).
 - **Laminated composite shells:** linear-elastic orthotropic plies with user-defined orientations, through-thickness stiffness integration, membrane–bending coupling, and ply-level stress recovery using the weak-form DSL. See the [laminated composite shell example](examples/laminated-composite-shell.ipynb).
 - **Matrix-level control:** inspect, combine, transform, and reuse assembled stiffness, mass, damping, capacity, coupling, and load operators; no user-written element loops are required for standard weak-form assembly.
 - **Multifield and mixed problems:** block `SystemMatrix`/`SystemVector` systems for coupled fields, including mixed-order and Taylor–Hood-type formulations using algebraic p/(p−1) reduction without remeshing.
-- **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces; experimental spectral transformations are available for supported line and complete quadrangle elements.
+- **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces.
 - **Nonlinear weak forms:** `Nonlinear` responses generate residuals and consistent tangents through automatic differentiation, including coupled and mixed fields. `Gradient` and `Derivative` express constitutive derivatives of scalar energies.
 - **Nonlinear and evolving operators:** define and update material, geometric, coupling, and load terms at the operator level. HHT, CDM, and FDM expose `modifyA0`, `modifyA1`, `modifyA2` (where applicable), and `modifyRHS` callbacks; consistent tangent/residual pairs can be supplied explicitly.
 - **Efficient sparse assembly:** shared-memory multithreading, direct CSC assembly by default, optional triplet/IJV assembly, and reusable CSC sparsity patterns for repeated matrix construction.
@@ -229,9 +230,8 @@ and the online [documentation](https://perebalazs.github.io/LowLevelFEM.jl/stabl
 
 ## Planned features
 
-* Spectral Element Method
-
-Any [suggestions](https://github.com/perebalazs/LowLevelFEM.jl/discussions) are welcome.
+What finite element capability or workflow would help you most in your work?
+Share your use case in [GitHub Discussions](https://github.com/perebalazs/LowLevelFEM.jl/discussions).
 In case of any issue, please send a [bug report](https://github.com/perebalazs/LowLevelFEM.jl/issues).
 
 ## License

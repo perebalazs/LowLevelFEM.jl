@@ -8,6 +8,9 @@ Use this page to choose a method, prepare data, find keyword defaults and
 select a time increment. The complete function references remain at
 [`HHT`](@ref), [`CDM`](@ref) and [`FDM`](@ref).
 
+The [periodic spectral rod](@ref spectral-periodic-wave) demonstrates CDM
+with a collocated GLL mass and an analytical traveling wave.
+
 ## Choose a method
 
 | Equation | Method | Typical use |

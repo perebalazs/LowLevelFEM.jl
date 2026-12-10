@@ -110,18 +110,11 @@ function prepare_eigen_system(
     if !isempty(coordSys)
         if A.problems === nothing
             P = A.model
-            P.basis === :spectral &&
-                error("solveEigen: coordSys + spectral basis on the same field is not yet implemented.")
             QQ = _build_coordinate_transformation(P, coordSys)
             Q = QQ === nothing ? nothing : QQ.T
         else
             # The solveField builder validates that coordinate systems belong to A.
             Q = _build_multifield_coordinate_transformation(A, coordSys)
-            for P in problems
-                if P.basis === :spectral && any(cs -> cs.e1.model === P, coordSys)
-                    error("solveEigen: coordSys + spectral basis on the same field is not yet implemented.")
-                end
-            end
         end
     end
 
@@ -140,15 +133,15 @@ function prepare_eigen_system(
         fixed_eff, uD_eff = _singlefield_mpc_bc_data(
             P, mpc, fixed, zeros(Float64, ndofs(P))
         )
-        free, fixed_r, _ = reduced_bc_data(R, fixed_eff, uD_eff)
     else
         T, R, prunable, protected = _multifield_mpc_transformation(A, mpc)
         _, fixed, _ = multifield_bc_data(A, support; nsteps=1)
-        fixed_eff, xD_eff = _multifield_mpc_bc_data(
+        fixed_eff, uD_eff = _multifield_mpc_bc_data(
             A, mpc, fixed, zeros(Float64, nfull)
         )
-        free, fixed_r, _ = reduced_bc_data(R, fixed_eff, xD_eff)
     end
+    T, R, _ = _solver_dirichlet_basis(A, T, R, fixed_eff)
+    free, fixed_r, _ = reduced_bc_data(R, fixed_eff, uD_eff)
 
     Acoord = Q === nothing ? Afull : Q' * Afull * Q
     Bcoord = Q === nothing ? Bfull : Q' * Bfull * Q
@@ -554,8 +547,7 @@ quantity only according to the chosen matrix pencil; no conversion to Hz is
 performed automatically.
 
 Coordinates, boundary conditions and MPCs share the `solveField` reduction.
-Essential constraints for eigenmodes must be homogeneous. Consult the shared
-solver/basis restrictions when combining spectral interpolation and MPCs.
+Essential constraints for eigenmodes prescribe homogeneous perturbations.
 """
 function solveEigen(
     A::Union{SystemMatrix,SymmetricSystemMatrix},

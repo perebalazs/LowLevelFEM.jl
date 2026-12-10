@@ -1,5 +1,15 @@
 abstract type AbstractField end
 
+_default_sampling(problem::Problem) = problem.basis === :spectral ? :gll : :lagrange
+
+function _check_sampling(sampling::Symbol, nodal_values)
+    sampling in (:lagrange, :gll) ||
+        throw(ArgumentError("Field sampling must be :lagrange or :gll."))
+    sampling === :gll && !isempty(nodal_values) &&
+        throw(ArgumentError("GLL samples must use elementwise storage."))
+    return sampling
+end
+
 """
     ScalarField(A, a, t, numElem, nsteps, type, model)
     ScalarField(problem::Problem, dataField::Vector; steps=1, tmin=0.0, tmax=tmin+(steps-1))
@@ -34,6 +44,8 @@ or imaginary eigenvalue components rather than physical time instants.
 - `numElem` : Vector of element tags associated with `A`
 - `nsteps` : Number of stored time steps
 - `type` : Symbol identifying the physical meaning of the field
+- `sampling` : Elementwise sample layout, `:lagrange` at Gmsh nodes or `:gll`
+  on the local GLL grid. Nodal fields use `:lagrange`.
 - `model` : Associated `Problem`
 
 At a given time, either `A` or `a` is typically populated, depending on whether
@@ -66,7 +78,8 @@ The scalar value may be:
 * a spatial function `f(x,y,z)`,
 * or a space–time function `f(x,y,z,t)`.
 
-Values are evaluated at the element nodes for each requested time step.
+Values are evaluated at the element sample points for each requested time step. The default
+`sampling` is `:gll` for spectral Problems and `:lagrange` otherwise.
 
 ---
 
@@ -126,12 +139,18 @@ struct ScalarField <: AbstractField
     type::Symbol
     model::Problem
     kind::Symbol
-    function ScalarField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field)
+    sampling::Symbol
+    function ScalarField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field, sampling::Symbol=:lagrange)
         kind in (:field, :eigen_real, :eigen_imag) ||
             throw(ArgumentError("ScalarField: kind must be :field, :eigen_real or :eigen_imag."))
-        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind)
+        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind, _check_sampling(sampling, a0))
     end
-    function ScalarField(problem::Problem, dataField::Vector; steps=1, tmin=0.0, tmax=tmin+(steps-1))
+    function ScalarField(problem::Problem, dataField::Vector; steps=1, tmin=0.0, tmax=tmin+(steps-1), sampling=_default_sampling(problem))
+        _check_sampling(sampling, ())
+        if sampling === :gll
+            return _gll_defined_field(ScalarField, problem, dataField, (:f,), :scalar,
+                                      range(tmin, tmax; length=steps))
+        end
         gmsh.model.setCurrent(problem.name)
         nodeTags, coords, _ = gmsh.model.mesh.getNodes()
         ###################################################
@@ -190,16 +209,16 @@ struct ScalarField <: AbstractField
 
         return ScalarField(A, [;;], t, numElem, nsteps, type, problem)
     end
-    function ScalarField(problem::Problem, phName::String, data::Union{Number,Function}; steps=1, tmin=0.0, tmax=tmin+(steps-1))
+    function ScalarField(problem::Problem, phName::String, data::Union{Number,Function}; steps=1, tmin=0.0, tmax=tmin+(steps-1), sampling=_default_sampling(problem))
         f = field(phName, f=data)
-        return ScalarField(problem, [f], steps=steps, tmin=tmin, tmax=tmax)
+        return ScalarField(problem, [f]; steps, tmin, tmax, sampling)
     end
     function ScalarField(s::ScalarField; steps=1, tmin=0.0, tmax=tmin+(steps-1), step=1)
         if step > s.nsteps || step < 1
             error("ScalarField: step=$step is outside 1:$(s.nsteps). Hint: select an existing step with 1 <= step <= $(s.nsteps).")
         end
-        A = Vector{Matrix{Float64}}(undef, length(s.numElem))
         s1 = nodesToElements(s)
+        A = Vector{Matrix{Float64}}(undef, length(s1.numElem))
         for j = 1:length(s1.numElem)
             A[j] = zeros(size(s1.A[j], 1), steps)
             for i in 1:steps
@@ -209,7 +228,7 @@ struct ScalarField <: AbstractField
         t = s.kind === :field ?
             collect(range(start=tmin, stop=tmax, length=steps)) :
             fill(s.t[step], steps)
-        ScalarField(A, [;;], t, s1.numElem, steps, s1.type, s1.model, s.kind)
+        ScalarField(A, [;;], t, s1.numElem, steps, s1.type, s1.model, s.kind, s1.sampling)
     end
 end
 
@@ -249,6 +268,8 @@ or imaginary eigenvalue components rather than physical time instants.
 - `nsteps` : Number of stored time steps
 - `type` : Symbol identifying the physical meaning of the vector field
   (e.g. `:v3D`)
+- `sampling` : Elementwise sample layout, `:lagrange` at Gmsh nodes or `:gll`
+  on the local GLL grid. Nodal fields use `:lagrange`.
 - `model` : Associated `Problem`
 
 Vector components are stored in **interleaved form**
@@ -380,10 +401,11 @@ struct VectorField <: AbstractField
     type::Symbol
     model::Problem
     kind::Symbol
-    function VectorField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field)
+    sampling::Symbol
+    function VectorField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field, sampling::Symbol=:lagrange)
         kind in (:field, :eigen_real, :eigen_imag) ||
             throw(ArgumentError("VectorField: kind must be :field, :eigen_real or :eigen_imag."))
-        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind)
+        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind, _check_sampling(sampling, a0))
     end
     function VectorField(comps::AbstractVector)
 
@@ -406,7 +428,8 @@ struct VectorField <: AbstractField
                 "Hint: for numeric components, use VectorField(problem, physicalName, [c1, c2, c3]) to specify the mesh support."
             )
 
-        ref = nodesToElements(comps[iref])
+        sampling = _component_sampling(comps, comps[iref])
+        ref = _pointwise_element(comps[iref], sampling)
 
         prob = ref.model
         elems = ref.numElem
@@ -421,7 +444,7 @@ struct VectorField <: AbstractField
 
             if c isa ScalarField
 
-                s = nodesToElements(c)
+                s = _pointwise_element(c, sampling)
 
                 s.model === prob ||
                     error(
@@ -461,7 +484,7 @@ struct VectorField <: AbstractField
                     copy(elems),
                     nsteps,
                     :scalar,
-                    prob
+                    prob, :field, sampling
                 )
             end
         end
@@ -492,7 +515,7 @@ struct VectorField <: AbstractField
             copy(elems),
             nsteps,
             :v3D,
-            prob
+            prob, :field, sampling
         )
     end
 #= cab be deleted if the previous constructor is working
@@ -540,10 +563,13 @@ struct VectorField <: AbstractField
         return new(copy(ε0), a, comps1[1].t, elems, comps1[1].nsteps, :v3D, prob, :field)
     end
 =#
-    function VectorField(problem::Problem, dataField)
+    function VectorField(problem::Problem, dataField; sampling=_default_sampling(problem))
         if !isa(dataField, Vector)
             error("VectorField: dataField are not arranged in a vector. Put them in [...]")
         end
+        _check_sampling(sampling, ())
+        sampling === :gll && return _gll_defined_field(VectorField, problem, dataField,
+            (:fx, :fy, :fz), :v3D, [0.0])
         gmsh.model.setCurrent(problem.name)
         
         type = :v3D
@@ -610,9 +636,9 @@ struct VectorField <: AbstractField
         end
         a = [;;]
         t = [0.0]
-        return new(A, a, t, numElem, nsteps, type, problem, :field)
+        return new(A, a, t, numElem, nsteps, type, problem, :field, :lagrange)
     end
-    function VectorField(problem::Problem, phName::String, data::Vector)
+    function VectorField(problem::Problem, phName::String, data::Vector; sampling=_default_sampling(problem))
         @assert length(data) == 3 "VectorField must have exactly 3 components."
 
         comps = Vector{ScalarField}(undef, 3)
@@ -623,7 +649,7 @@ struct VectorField <: AbstractField
                 comps[i] = data[i]
 
             elseif data[i] isa Number || data[i] isa Function
-                comps[i] = ScalarField(problem, phName, data[i])
+                comps[i] = ScalarField(problem, phName, data[i]; sampling)
 
             else
                 error("Unsupported type in VectorField component: $(typeof(data[i]))")
@@ -640,7 +666,12 @@ struct VectorField <: AbstractField
     #        error("VectorField: size of data is $(size(data)).")
     #    end
     #end
-    function VectorField(problem::Problem, phName::String, func::Function)
+    function VectorField(problem::Problem, phName::String, func::Function; sampling=_default_sampling(problem))
+        _check_sampling(sampling, ())
+        if sampling === :gll
+            evaluate(x,y,z,t) = func(x,y,z)
+            return _gll_sample_field(VectorField, problem, [(phName, evaluate)], 3, :v3D, [0.0])
+        end
         gmsh.model.setCurrent(problem.name)
         
         type = :v3D
@@ -675,14 +706,14 @@ struct VectorField <: AbstractField
         end
         a = [;;]
         t = [0.0]
-        return new(A, a, t, numElem, nsteps, type, problem, :field)
+        return new(A, a, t, numElem, nsteps, type, problem, :field, :lagrange)
     end
     function VectorField(s::VectorField; steps=1, tmin=0.0, tmax=tmin+(steps-1), step=1)
         if step > s.nsteps || step < 1
             error("VectorField: step=$step is outside 1:$(s.nsteps). Hint: select an existing step with 1 <= step <= $(s.nsteps).")
         end
-        A = Vector{Matrix{Float64}}(undef, length(s.numElem))
         s1 = nodesToElements(s)
+        A = Vector{Matrix{Float64}}(undef, length(s1.numElem))
         for j = 1:length(s1.numElem)
             A[j] = zeros(size(s1.A[j], 1), steps)
             for i in 1:steps
@@ -692,7 +723,7 @@ struct VectorField <: AbstractField
         t = s.kind === :field ?
             collect(range(start=tmin, stop=tmax, length=steps)) :
             fill(s.t[step], steps)
-        VectorField(A, [;;], t, s1.numElem, steps, s1.type, s1.model, s.kind)
+        VectorField(A, [;;], t, s1.numElem, steps, s1.type, s1.model, s.kind, s1.sampling)
     end
 end
 
@@ -731,6 +762,8 @@ or imaginary eigenvalue components rather than physical time instants.
 - `nsteps` : Number of stored time steps
 - `type` : Symbol identifying the physical meaning of the tensor field
   (e.g. `:e`, `:stress`, `:tensor`)
+- `sampling` : Elementwise sample layout, `:lagrange` at Gmsh nodes or `:gll`
+  on the local GLL grid. Nodal fields use `:lagrange`.
 - `model` : Associated `Problem`
 
 Tensor components are stored in **column-major, interleaved form**
@@ -848,15 +881,19 @@ struct TensorField <: AbstractField
     type::Symbol
     model::Problem
     kind::Symbol
-    function TensorField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field)
+    sampling::Symbol
+    function TensorField(A0, a0, t0, numElem0, nsteps0, type0, model, kind::Symbol=:field, sampling::Symbol=:lagrange)
         kind in (:field, :eigen_real, :eigen_imag) ||
             throw(ArgumentError("TensorField: kind must be :field, :eigen_real or :eigen_imag."))
-        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind)
+        return new(A0, a0, t0, numElem0, nsteps0, type0, model, kind, _check_sampling(sampling, a0))
     end
-    function TensorField(problem, dataField)
+    function TensorField(problem::Problem, dataField; sampling=_default_sampling(problem))
         if !isa(dataField, Vector)
             error("TensorField: dataField are not arranged in a vector. Put them in [...]")
         end
+        _check_sampling(sampling, ())
+        sampling === :gll && return _gll_defined_field(TensorField, problem, dataField,
+            (:fx, :fyx, :fzx, :fxy, :fy, :fzy, :fxz, :fyz, :fz), :e, [0.0])
         gmsh.model.setCurrent(problem.name)
         
         type = :e
@@ -977,9 +1014,9 @@ struct TensorField <: AbstractField
         end
         a = [;;]
         t = [0.0]
-        return new(A, a, t, numElem, nsteps, type, problem, :field)
+        return new(A, a, t, numElem, nsteps, type, problem, :field, :lagrange)
     end
-    function TensorField(problem::Problem, phName::String, data::Matrix)
+    function TensorField(problem::Problem, phName::String, data::Matrix; sampling=_default_sampling(problem))
         @assert size(data) == (3,3) "TensorField must be a 3×3 matrix."
 
         comps = Matrix{ScalarField}(undef, 3, 3)
@@ -992,7 +1029,7 @@ struct TensorField <: AbstractField
                 comps[i,j] = val
 
             elseif val isa Number || val isa Function
-                comps[i,j] = ScalarField(problem, phName, val)
+                comps[i,j] = ScalarField(problem, phName, val; sampling)
 
             else
                 error("Unsupported type in TensorField component: $(typeof(val))")
@@ -1029,7 +1066,8 @@ struct TensorField <: AbstractField
                 "Hint: for a numeric matrix, use TensorField(problem, physicalName, matrix) to specify the mesh support."
             )
 
-        ref = nodesToElements(comps[iref])
+        sampling = _component_sampling(comps, comps[iref])
+        ref = _pointwise_element(comps[iref], sampling)
 
         prob    = ref.model
         numElem = ref.numElem
@@ -1044,7 +1082,7 @@ struct TensorField <: AbstractField
 
             if c isa ScalarField
 
-                s = nodesToElements(c)
+                s = _pointwise_element(c, sampling)
 
                 s.model === prob ||
                     error("TensorField: ScalarFields must share the same Problem.")
@@ -1075,7 +1113,7 @@ struct TensorField <: AbstractField
                     copy(numElem),
                     nsteps,
                     :scalar,
-                    prob
+                    prob, :field, sampling
                 )
             end
         end
@@ -1105,7 +1143,7 @@ struct TensorField <: AbstractField
             copy(numElem),
             nsteps,
             :tensor,
-            prob
+            prob, :field, sampling
         )
     end
     #=
@@ -1174,6 +1212,43 @@ struct SystemVector
     # ---- Block metadata ----
     problems::Union{Vector{Problem},Nothing}
     offsets::Union{Vector{Int},Nothing}
+end
+
+const _SampledField = Union{ScalarField,VectorField,TensorField}
+
+@inline _field_components(::ScalarField) = 1
+@inline _field_components(f::VectorField) = f.type === :v2D ? 2 : 3
+@inline _field_components(::TensorField) = 9
+
+@inline function _check_field_sampling(a::_SampledField, b::_SampledField)
+    if a.sampling !== b.sampling
+        throw(ArgumentError("Elementwise field sampling differs. Use nodesToElements(field; sampling=...) for an explicit conversion."))
+    elseif a.sampling === :gll && (a.model.name != b.model.name || a.model.non != b.model.non)
+        throw(ArgumentError("GLL fields must belong to the same mesh."))
+    end
+    return nothing
+end
+
+function _pointwise_element(f::_SampledField, sampling)
+    if !isNodal(f)
+        f.sampling === sampling ||
+            throw(ArgumentError("Elementwise field sampling differs. Use nodesToElements(field; sampling=...) for an explicit conversion."))
+        return f
+    end
+    return nodesToElements(f; sampling)
+end
+
+function _pointwise_elements(a::_SampledField, b::_SampledField)
+    sampling = !isNodal(a) ? a.sampling : !isNodal(b) ? b.sampling :
+               (a.model.basis === :spectral || b.model.basis === :spectral ? :gll : :lagrange)
+    A, B = _pointwise_element(a, sampling), _pointwise_element(b, sampling)
+    _check_field_sampling(A, B)
+    return A, B
+end
+
+function _component_sampling(comps, reference)
+    i = findfirst(c -> c isa ScalarField && !isNodal(c), comps)
+    return i === nothing ? _default_sampling(reference.model) : comps[i].sampling
 end
 
 """

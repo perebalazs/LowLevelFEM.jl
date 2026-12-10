@@ -37,7 +37,7 @@ Derivative(ψ, p) =
 Wrap a pointwise physical response `f` for automatic linearization of a weak
 form. Calling the wrapper on numerical arguments calls `f` directly. Calling
 it with operator applications to a nodal field constructs a deferred
-Gauss-point response. For example, with `B = SymGrad(U)`:
+quadrature-point response. For example, with `B = SymGrad(U)`:
 
 ```julia
 using ForwardDiff
@@ -447,8 +447,8 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
     gmsh.model.setCurrent(P.name)
     domains=dom===nothing ? [DomainSpec(:Ω,mat.phName) for mat in P.material] : [dom]
     entity_groups = _AssemblyGroup[domain.name => _check_domain_dim(P,domain) for domain in domains]
-    rule=_nonlinear_rule(term,gauss)
-    rule === :gll && throw(ArgumentError("GLL quadrature is not implemented for nonlinear forms."))
+    spectral = any(Q -> Q.basis === :spectral, tests) || any(Q -> Q.basis === :spectral, trials)
+    rule = _weakform_quadrature(_nonlinear_rule(term, gauss), spectral)
     blocks=[_assembly_pattern(cache,Q,S,dom,entity_groups) for S in tests,Q in trials]
     values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
     residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
@@ -486,18 +486,17 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                 et=types[i]
                 _,_,order,nn_raw,_,_=gmsh.model.mesh.getElementProperties(et)
                 nn=Int(nn_raw)
-                quadrature = _weakform_integration_rule(et, order, rule)
-                points,weights=gmsh.model.mesh.getIntegrationPoints(et,quadrature)
+                points, weights, quadrature = _weakform_integration_points(et, order, rule)
                 nip=length(weights)
                 _,basis,_=gmsh.model.mesh.getBasisFunctions(et,points,"Lagrange")
                 _,gradbasis,_=gmsh.model.mesh.getBasisFunctions(et,points,"GradLagrange")
-                h=reshape(basis,:,nip)
+                h = _quadrature_basis(reshape(basis,:,nip), quadrature)
                 grad=reshape(gradbasis,:,nip)
                 # Populate the cache on the calling thread. Workers only read it.
                 geometry = if geometry_cache === nothing
                     nothing
                 else
-                    key = (P.name, P.dim, Int(edim), Int(etag), Int(et), String(quadrature))
+                    key = (P.name, P.dim, Int(edim), Int(etag), Int(et), quadrature)
                     _nonlinear_geometry_batch!(geometry_cache, key, P, nn, coordinates,
                                                connectivity[i], grad, weights)
                 end
@@ -681,9 +680,10 @@ linear terms contribute only the signed load. Supply `at=(u,p,...)` if a
 linear trial field is absent from the nonlinear response arguments.
 
 Each nonlinear term uses one common quadrature rule for its operators.
-`:auto` uses their shared rule when all agree, otherwise full integration.
-Explicit `gauss` overrides this choice. GLL and ContactGap linearization
-are not supported. An optional `AssemblyCache()` (also named `NonlinearAssemblyCache()`)
+`:auto` uses GLL for unannotated spectral terms and full Gauss for other
+unannotated terms. Matching operator annotations choose their shared rule;
+conflicting annotations use full Gauss. Explicit `gauss` overrides this
+choice. ContactGap linearization is unsupported. An optional `AssemblyCache()` (also named `NonlinearAssemblyCache()`)
 reuses CSC patterns between linear and nonlinear integrations and reference
 element geometry and gradients for each quadrature rule in nonlinear terms.
 Use `AssemblyCache(; geometry=false)` to cache only CSC patterns. Pass the

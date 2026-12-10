@@ -8,6 +8,35 @@ end
 const _PreparedCoefficientEntry = Union{Float64,Dict{Int,Matrix{Float64}}}
 const _PreparedCoefficientMatrix = Matrix{_PreparedCoefficientEntry}
 
+struct _GLLCoefficient
+    values::Dict{Int,Matrix{Float64}}
+end
+const _PreparedGLLMatrix = Matrix{Union{_PreparedCoefficientEntry,_GLLCoefficient}}
+
+# Carry the quadrature index alongside the ordinary interpolation values.
+# Only GLL assembly wraps the basis. Operators still see the Lagrange basis.
+struct _GLLBasis{H<:AbstractMatrix{Float64}} <: AbstractMatrix{Float64}
+    values::H
+end
+struct _GLLPoint{H<:AbstractVector{Float64}} <: AbstractVector{Float64}
+    values::H
+    index::Int
+end
+Base.size(x::Union{_GLLBasis,_GLLPoint}) = size(x.values)
+@inline Base.getindex(x::_GLLBasis, i::Int, j::Int) = x.values[i,j]
+@inline Base.getindex(x::_GLLPoint, i::Int) = x.values[i]
+@inline Base.view(h::_GLLBasis, ::Colon, k::Integer) = _GLLPoint(view(h.values, :, k), Int(k))
+@inline _quadrature_basis(h, rule) = rule === :gll ? _GLLBasis(h) : h
+
+@inline function _coeff_at_gp(c::_GLLCoefficient, elem, point::_GLLPoint)
+    values = c.values[Int(elem)]
+    size(values, 1) == length(point) ||
+        throw(DimensionMismatch("GLL coefficient sample count does not match element $elem."))
+    return values[point.index, 1]
+end
+@inline _coeff_at_gp(::_GLLCoefficient, elem, point) =
+    throw(ArgumentError("GLL sample fields require GLL quadrature. Use gauss=:gll on a spectral weak form or convert the coefficient explicitly."))
+
 Base.show(io::IO, d::DomainSpec) =
     print(io, "$(d.kind)=\"$(d.name)\"")
 
@@ -45,6 +74,8 @@ end
 
 @inline function _build_elemwise_coeff_dict(coef::ScalarField, domain::DomainSpec)
     if isElementwise(coef)
+        coef.sampling === :gll && coef.model.name != gmsh.model.getCurrent() &&
+            throw(ArgumentError("A GLL coefficient must belong to the integration mesh."))
         length(coef.numElem) == length(coef.A) == length(unique(coef.numElem)) ||
             throw(ArgumentError("Weak form: invalid or duplicate elementwise coefficient tags."))
         _covers_domain(coef, domain) || throw(ArgumentError(
@@ -53,12 +84,13 @@ end
         ))
         p = coef
     elseif isNodal(coef)
-        p = nodesToElements(coef, onPhysicalGroup=domain.name)
+        p = nodesToElements(coef; onPhysicalGroup=domain.name, sampling=:lagrange)
     else
         throw(ArgumentError("Weak form: coefficient has no field values for physical group '$(domain.name)'."))
     end
 
-    return Dict(zip(p.numElem, p.A))
+    values = Dict(zip(p.numElem, p.A))
+    return p.sampling === :gll ? _GLLCoefficient(values) : values
 end
 
 #=
@@ -101,7 +133,9 @@ function _prepare_coefficient(C, domain)
             return Float64.(C)
         end
 
-        W = _PreparedCoefficientMatrix(undef, size(C)...)
+        layout = any(c -> c isa ScalarField && c.sampling === :gll, C) ?
+                 _PreparedGLLMatrix : _PreparedCoefficientMatrix
+        W = layout(undef, size(C)...)
 
         for I in CartesianIndices(C)
 
@@ -241,7 +275,7 @@ function _eval_coefficient_at_gp(Cprep, elem, hgp)
     end
 
     # scalar field
-    if Cprep isa Dict
+    if Cprep isa Dict || Cprep isa _GLLCoefficient
         return _coeff_at_gp(Cprep, elem, hgp)
     end
 
@@ -263,7 +297,7 @@ function _eval_coefficient_at_gp(Cprep, elem, hgp)
                 # Fast path: concrete coefficient dictionary
                 W[I] = _coeff_at_gp(cij, elem, hgp)
 
-            elseif cij isa AbstractDict
+            elseif cij isa AbstractDict || cij isa _GLLCoefficient
                 # Generic fallback
                 W[I] = _coeff_at_gp(cij, elem, hgp)
 
@@ -623,7 +657,8 @@ function _eval_coefficient_chain_at_gp(Cprep::AbstractVector, elem, hgp)
     return Cgp
 end
 
-const PreparedChainFactor = Union{Float64,Matrix{Float64},_PreparedCoefficientMatrix,Matrix{Any},Dict{Int,Matrix{Float64}}}
+const PreparedChainFactor = Union{Float64,Matrix{Float64},_PreparedCoefficientMatrix,Matrix{Any},Dict{Int,Matrix{Float64}},
+                                  _GLLCoefficient,_PreparedGLLMatrix}
 
 # Prepared bilinear chains follow the same AbstractVector dispatch as raw chains.
 struct CoefficientChainPlan <: AbstractVector{PreparedChainFactor}

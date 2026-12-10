@@ -617,6 +617,22 @@ function reduced_bc_data_matrix(
     return free_r, fixed_r, xD_r
 end
 
+# Whole-trace data normally use the intrinsic restriction directly. A
+# pointwise spectral constraint can require a change of solver coordinates.
+function _solver_dirichlet_basis(K::SystemMatrix, T, R, fixed)
+    isempty(fixed) && return T, R, Int[]
+    if K.problems === nothing
+        K.model.basis === :spectral || return T, R, Int[]
+        return _sem_dirichlet_basis(T, R, fixed, fixed)
+    end
+    spectral_fixed = Int[]
+    for (P, offset) in zip(K.problems, K.offsets)
+        P.basis === :spectral || continue
+        append!(spectral_fixed, (i for i in fixed if offset < i <= offset+ndofs(P)))
+    end
+    return _sem_dirichlet_basis(T, R, fixed, spectral_fixed)
+end
+
 parent_system(K::SystemMatrix) = K
 parent_system(K::SymmetricSystemMatrix) = K.parent
 
@@ -628,6 +644,16 @@ system_matrix_data(K::SymmetricSystemMatrix) = sparse(Symmetric(K.parent.A, K.up
 function _project_system_matrix(A, T)
     if size(T, 1) == size(T, 2) && isdiag(T) && all(isone, diag(T))
         return A
+    end
+    if A isa SparseMatrixCSC{Float64,Int} && T isa SparseMatrixCSC{Float64,Int}
+        n = size(T, 2)
+        if size(A) == (n, n) && size(T, 1) == n && T.colptr == 1:(n + 1)
+            p = @view rowvals(T)[1:n]
+            if all(isone, @view nonzeros(T)[1:n]) && isperm(p)
+                # T maps reduced column j to full-space row p[j].
+                return A[p, p]
+            end
+        end
     end
     AT = A * T
     _shrink_csc!(AT)
@@ -1320,11 +1346,13 @@ function _prepare_singlefield_system(
         xD
     )
 
+    T, R, rows = _solver_dirichlet_basis(K, T, R, fixed_eff)
     free_r, fixed_r, xD_r = reduced_bc_data_matrix(
         R,
         fixed_eff,
         xD_eff
     )
+    _sem_check_dirichlet(T, fixed_r, view(xD_r, fixed_r, :), rows, view(xD_eff, rows, :))
 
     Kr = _project_system_matrix(A0, T)
     Br = T' * F0
@@ -1668,11 +1696,13 @@ function prepare_multifield_system(
     # 5) Dirichlet data in the transformed space
     # ----------------------------------------------------------
 
+    T, R, rows = _solver_dirichlet_basis(K, T, R, fixed_eff)
     free_r, fixed_r, xD_r = reduced_bc_data_matrix(
         R,
         fixed_eff,
         xD_eff
     )
+    _sem_check_dirichlet(T, fixed_r, view(xD_r, fixed_r, :), rows, view(xD_eff, rows, :))
 
     # ----------------------------------------------------------
     # 6) Galerkin projection

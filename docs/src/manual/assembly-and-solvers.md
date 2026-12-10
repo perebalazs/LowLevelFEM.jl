@@ -34,6 +34,11 @@ In an existing session, manage Gmsh initialization/finalization once around the
 whole workflow. A model and its fields must remain available while evaluating
 or displaying results.
 
+On complete tensor-product elements, set `basis=:spectral` on a `Field`
+descriptor to use GLL quadrature and the spectral solver basis. The
+[Lazy SEM guide](@ref lazy-sem) includes mixed-order, periodic, transient,
+and GLL material-history examples.
+
 ## Mixed problems
 
 Assemble coupling blocks explicitly and preserve their field order:

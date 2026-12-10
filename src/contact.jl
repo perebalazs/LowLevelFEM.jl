@@ -3230,12 +3230,12 @@ end
 @inline function _contact_gauss_order(order::Int, gauss)
     if gauss === :reduced
         return max(1, 2order - 1)
-    elseif gauss === :full
+    elseif gauss === :full || gauss === :auto
         return 2order + 1
     elseif gauss isa Int
         return max(1, 2order + 1 + gauss)
     else
-        error("ContactGap integration: gauss must be :full, :reduced, or an integer offset.")
+        error("ContactGap integration: gauss must be :auto, :full, :reduced, or an integer offset.")
     end
 end
 

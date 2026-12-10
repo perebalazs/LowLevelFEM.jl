@@ -28,10 +28,7 @@ which are assembled into bilinear forms and global system matrices.
 
 LowLevelFEM targets **engineers and researchers doing rapid prototyping** and transparent finite element development. Its primary goal is not extreme-scale HPC, but a direct and inspectable mapping from weak forms and engineering formulations to working code.
 
-Field storage uses Gmsh Lagrange basis functions. An experimental spectral solver
-basis is available for line and complete quadrangle elements; see
-[spectral transformations and current restrictions](reference/solution.md).
-Hierarchical and NURBS bases are not part of the current implementation.
+LowLevelFEM uses Gmsh Lagrange basis functions by default. Hierarchical and NURBS bases are not yet part of the current implementation. In practice this is rarely a limitation for classical structural and thermal engineering problems.
 
 Where a choice exists between mathematical generality and straightforward,
 inspectable formulas, LowLevelFEM favors the latter — consistent with its
@@ -70,11 +67,12 @@ LowLevelFEM supports two complementary workflows. **Engineering analyses** can s
 
 - **Explicit finite element fields:** user-defined scalar, vector, and tensor fields; nodal and elementwise representations with direct access to their numerical values.
 - **Operator-based formulation:** express linear and bilinear weak forms through differential operators (`Grad`, `SymGrad`, divergence, curl, and related field calculus), constitutive coefficients, and the integration operator `∫`. Examples include beam and shell models.
-- **Laminated composite shells:** linear-elastic orthotropic plies with user-defined orientations, through-thickness stiffness integration, membrane–bending coupling, and ply-level stress recovery using the weak-form DSL. See the [laminated composite shell tutorial](tutorials/laminated-composite-shell.md).
+- **Spectral element method (SEM):** `basis=:spectral` enables Gauss–Lobatto–Legendre (GLL) quadrature and elementwise GLL fields on meshes of lines, complete quadrilaterals, and complete hexahedra of uniform polynomial order. See the [SEM guide](reference/solution.md).
+- **Laminated composite shells:** linear-elastic orthotropic plies with user-defined orientations, through-thickness stiffness integration, membrane–bending coupling, and ply-level stress recovery using the weak-form DSL. See the [laminated composite shell example](https://github.com/perebalazs/LowLevelFEM.jl/blob/main/examples/laminated-composite-shell.ipynb).
 - **Matrix-level control:** inspect, combine, transform, and reuse assembled stiffness, mass, damping, capacity, coupling, and load operators; no user-written element loops are required for standard weak-form assembly.
 - **Multifield and mixed problems:** block `SystemMatrix`/`SystemVector` systems for coupled fields, including mixed-order and Taylor–Hood-type formulations using algebraic p/(p−1) reduction without remeshing.
-- **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces; experimental spectral transformations are available for supported line and complete quadrangle elements.
-- **Nonlinear weak forms:** `Nonlinear` assembles residuals and consistent tangents from explicit response laws. `Potential` assembles both from a scalar energy density. Both support coupled and mixed fields.
+- **Constraints and transformed spaces:** multi-point constraints (including remote-point and periodic coupling), local coordinate transformations, and reduced approximation spaces.
+- **Nonlinear weak forms:** `Nonlinear` responses generate residuals and consistent tangents through automatic differentiation, including coupled and mixed fields. `Gradient` and `Derivative` express constitutive derivatives of scalar energies.
 - **Nonlinear and evolving operators:** define and update material, geometric, coupling, and load terms at the operator level. HHT, CDM, and FDM expose `modifyA0`, `modifyA1`, `modifyA2` (where applicable), and `modifyRHS` callbacks; consistent tangent/residual pairs can be supplied explicitly.
 - **Efficient sparse assembly:** shared-memory multithreading, direct CSC assembly by default, optional triplet/IJV assembly, and reusable CSC sparsity patterns for repeated matrix construction.
 
@@ -88,13 +86,6 @@ Pkg.add("LowLevelFEM")
 ```
 
 ## Quick Start
-
-Choose the engineering workflow below for a standard mechanical problem, or
-start with the [DSL first problem](getting-started/first-problem.md) for explicit
-weak-form assembly. The engineering function names will remain while their
-internal assembly is migrated to the DSL engine.
-
-### Engineering workflow
 
 ```julia
 using LowLevelFEM
@@ -120,7 +111,7 @@ openPostProcessor()
 
 Note: physical group names in your geometry (created in Gmsh) must match the strings used above (e.g., `"body"`, `"left"`, `"right"`).
 
-### Explicit matrices with the engineering API
+### An alternative solution (instead of `u = ...`, `S = ...`)
 
 ```julia
 K = stiffnessMatrix(prob)
@@ -137,10 +128,10 @@ I = TensorField(prob, "body", [1 0 0; 0 1 0; 0 0 1])
 S = E / (1 + ν) * (A + ν / (1 - 2ν) * trace(A) * I)
 ```
 
-### Modern weak-form assembly
+### Operator-level weak-form assembly
 
-For new engineering models, custom PDEs and multifield formulations, assemble
-the finite element operator directly from its weak form. Differential operators and
+For custom PDEs and multifield formulations, the finite element operator can
+also be assembled directly from its weak form. Differential operators and
 coefficient matrices remain explicit, allowing the formulation to be inspected,
 modified and combined without implementing a dedicated solver.
 
@@ -165,20 +156,19 @@ u = solveField(K, f, support=[bc])
 
 Bilinear forms are assembled directly into CSC sparse matrices by default. This
 reduces temporary memory use and allows substantially larger problems than
-triplet-based assembly. For repeated assembly on the same mesh and field pair,
-an explicit shared cache can reuse the sparsity pattern:
+triplet-based assembly. For repeated linear and nonlinear weak-form assembly, use an explicit
+shared cache:
 
 ```julia
 c1 = AssemblyCache()
-
 K = ∫(SymGrad(Pu) ⋅ C ⋅ SymGrad(Pu); Ω="body", cache=c1)
 ```
 
-Pass the same `cache=c1` to later linear or nonlinear integrations. Values
-are always assembled anew; no manual reset is necessary. Omitting the
-keyword means `cache=nothing`. Clear the cache after remeshing.
-The lower-level `csc_matrix` and triplet `assembly=:ijv` options remain
-available separately.
+Reuse the same object with `cache=c1` on subsequent integrations. Values are
+assembled afresh, without resetting or changing earlier results. Omitting
+the keyword means `cache=nothing`; clear the cache after remeshing.
+The lower-level `csc_matrix` interface and `assembly=:ijv` remain available
+separately.
 
 The three examples above solve the same class of problem at different levels of
 abstraction:
@@ -243,9 +233,8 @@ and the online [documentation](https://perebalazs.github.io/LowLevelFEM.jl/stabl
 
 ## Planned features
 
-* Extension of spectral element support beyond the currently supported line and quadrangle cases
-
-Any [suggestions](https://github.com/perebalazs/LowLevelFEM.jl/discussions) are welcome.
+What finite element capability or workflow would help you most in your work?
+Share your use case in [GitHub Discussions](https://github.com/perebalazs/LowLevelFEM.jl/discussions).
 In case of any issue, please send a [bug report](https://github.com/perebalazs/LowLevelFEM.jl/issues).
 
 ## License

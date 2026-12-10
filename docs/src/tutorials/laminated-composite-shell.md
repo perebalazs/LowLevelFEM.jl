@@ -31,23 +31,31 @@ D_lam = sum(∫(ζ -> ζ^2*Qlay[k], z[k], z[k+1]) for k in eachindex(Qlay))
 D_mb = [A_lam B_lam; B_lam D_lam]
 ```
 
-The unsymmetric stacking sequence produces a nonzero coupling matrix
-`B_lam`. The combined membrane and bending stiffness is assembled using the
-existing shell operators and matrix chains; transverse shear uses a separate
-through-thickness stiffness and reduced quadrature.
+The $+45^\circ$ and $-45^\circ$ plies have equal thickness and equal
+distance from the midsurface. Their contributions to $A_{16}$, $A_{26}$,
+$D_{16}$ and $D_{26}$ cancel. Their signed thickness coordinates give
+nonzero $B_{16}$ and $B_{26}$, coupling extension to twisting and twisting
+curvature to membrane forces. The combined membrane and bending stiffness
+uses the existing shell operators and matrix chains. Transverse shear
+uses a separate through-thickness stiffness and reduced quadrature.
 
 ## Results and ply stress recovery
 
 The notebook reconstructs the membrane and bending resultants, transverse
 shear forces and in-plane stresses in each ply's material axes. In particular,
-the fiber-direction stress is evaluated separately for every ply, rather than
-averaged through the thickness. The example illustrates the deformation and
-stress redistribution due to the stacking sequence without applying a
-composite failure criterion.
+the fiber-direction stress is evaluated at each ply midpoint and at the
+two outer surfaces. Use the same thickness coordinate with either adjacent
+ply index to inspect the two sides of an interface, each in its own material
+axes.
+
+```julia
+σply(k, ζ) = Q0 * Tε(θ[k]) * (εm + ζ * κb)
+```
 
 The saved 40 × 16 element solution gives an average loaded-edge extension
 of approximately 0.03024 mm and an out-of-plane displacement of −1.04725 mm,
-with rotation about both in-plane axes.
+with rotation about both in-plane axes. Doubling the mesh resolution in both
+directions changes the mean out-of-plane displacement by about 0.0015%.
 
 ## Related
 

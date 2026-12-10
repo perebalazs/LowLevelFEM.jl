@@ -31,6 +31,12 @@ Euler–Bernoulli beam limit. A finite,
 homogeneous Neo-Hookean deformation checks the residual and tangent action
 against the analytical first Piola traction and its derivative.
 
+The spectral tests check local and global transformations, direct collocated
+mass and stiffness on curved hexahedra, Gauss basis invariance, mixed-order
+forms, constraints and GLL material histories. `test_spectral_waves.jl`
+checks axial frequencies under mesh refinement, time-step convergence on an
+assembled mode, and a traveling wave against the analytical periodic solution.
+
 `test_energy_material.jl` loads the optional Tensors extension and checks a
 coupled anisotropic law against analytic stress/tangent values, finite
 differences in engineering Green strain, and an affine DSL energy.

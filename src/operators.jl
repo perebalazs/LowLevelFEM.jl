@@ -31,8 +31,7 @@ C = A * B
 ```
 """
 function *(A::ScalarField, B::ScalarField)
-    A = isNodal(A) ? nodesToElements(A) : A
-    B = isNodal(B) ? nodesToElements(B) : B
+    A, B = _pointwise_elements(A, B)
 
     A.nsteps == B.nsteps || error("*(ScalarField, ScalarField): nsteps mismatch")
     nsteps = A.nsteps
@@ -66,7 +65,7 @@ function *(A::ScalarField, B::ScalarField)
         num[ii] = e
     end
 
-    return ScalarField(C, [;;], A.t, num, nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, num, nsteps, :scalar, A.model, :field, A.sampling)
 end
 #=
 function *(AA::ScalarField, BB::ScalarField)
@@ -132,8 +131,7 @@ C = A / B
 ```
 """
 function /(AA::ScalarField, BB::ScalarField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     A.nsteps == B.nsteps || error("/(ScalarField, ScalarField): nsteps od A and B are not equal ($(A.nsteps) != $(B.nsteps))")
 
@@ -164,7 +162,7 @@ function /(AA::ScalarField, BB::ScalarField)
         num[ii] = e
     end
 
-    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 """
@@ -180,6 +178,9 @@ C = A + B
 ```
 """
 function +(A::ScalarField, B::ScalarField)
+    if A.sampling === :gll || B.sampling === :gll
+        A, B = _pointwise_elements(A, B)
+    end
     if isElementwise(A) && isElementwise(B)
         if A.type == B.type
             A.nsteps == B.nsteps || error("+(A::ScalarField, B::ScalarField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
@@ -210,7 +211,7 @@ function +(A::ScalarField, B::ScalarField)
                 end
             end
 
-            return ScalarField(C, [;;], A.t, nums, A.nsteps, A.type, A.model)
+            return ScalarField(C, [;;], A.t, nums, A.nsteps, A.type, A.model, :field, A.sampling)
             #=
             pos = 1
 
@@ -243,7 +244,7 @@ function +(A::ScalarField, B::ScalarField)
         end
     elseif isNodal(A) && isNodal(B)
         if A.type == B.type
-            return ScalarField([], A.a + B.a, A.t, [], A.nsteps, A.type, A.model)
+            return ScalarField([], A.a + B.a, A.t, [], A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("+(A::ScalarField, B::ScalarField): ScalarField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
@@ -265,6 +266,9 @@ C = A - B
 ```
 """
 function -(A::ScalarField, B::ScalarField)
+    if A.sampling === :gll || B.sampling === :gll
+        A, B = _pointwise_elements(A, B)
+    end
     if isElementwise(A) && isElementwise(B)
         if A.type == B.type
             A.nsteps == B.nsteps || error("-(A::ScalarField, B::ScalarField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
@@ -292,7 +296,7 @@ function -(A::ScalarField, B::ScalarField)
 
             @inbounds for e in dif1
                 ia = a_index[e]
-                C[pos] = A.A[ia]
+                C[pos] = A.sampling === :gll ? copy(A.A[ia]) : A.A[ia]
                 num[pos] = e
                 pos += 1
             end
@@ -304,13 +308,13 @@ function -(A::ScalarField, B::ScalarField)
                 pos += 1
             end
 
-            return ScalarField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+            return ScalarField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("-(A::ScalarField, B::ScalarField): ScalarField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
     elseif length(A.a) != 0 && length(B.a) != 0
         if A.type == B.type
-            return ScalarField([], A.a - B.a, A.t, [], A.nsteps, A.type, A.model)
+            return ScalarField([], A.a - B.a, A.t, [], A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("-(A::ScalarField, B::ScalarField): ScalarField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
@@ -348,9 +352,9 @@ function *(A::ScalarField, b::Number)
         @inbounds for i in 1:n
             C[i] = A.A[i] .* b
         end
-        return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind)
+        return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind, A.sampling)
     else
-        return ScalarField(A.A, A.a * b, A.t, A.numElem, A.nsteps, A.type, A.model, A.kind)
+        return ScalarField(A.A, A.a * b, A.t, A.numElem, A.nsteps, A.type, A.model, A.kind, A.sampling)
     end
 end
 
@@ -388,7 +392,7 @@ function /(AA::ScalarField, b::Number)
     @inbounds for i in 1:n
         C[i] = A.A[i] ./ b
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind, A.sampling)
 end
 
 """
@@ -411,7 +415,7 @@ function /(b::Number, AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = b ./ A.A[i]
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -434,7 +438,7 @@ function log(AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = log.(A.A[i])
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -457,7 +461,7 @@ function sqrt(AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = sqrt.(A.A[i])
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -480,7 +484,7 @@ function cbrt(AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = cbrt.(A.A[i])
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -503,7 +507,7 @@ function abs(AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = abs.(A.A[i])
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -526,7 +530,7 @@ function +(AA::ScalarField, b::Number)
     @inbounds for i in 1:n
         C[i] = A.A[i] .+ b
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -549,7 +553,7 @@ function -(AA::ScalarField, b::Number)
     @inbounds for i in 1:n
         C[i] = A.A[i] .- b
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -572,7 +576,7 @@ function +(b::Number, AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = b .+ A.A[i]
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -595,7 +599,7 @@ function -(b::Number, AA::ScalarField)
     @inbounds for i in 1:n
         C[i] = b .- A.A[i]
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -619,7 +623,38 @@ operations such as `abs`, `+`, `-`, `log`, `sqrt`, etc.
     @inbounds for i in 1:n
         C[i] = f.(A.A[i])
     end
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, :field, A.sampling)
+end
+
+"""
+    mapScalarField(f, a::ScalarField, b::ScalarField, fields::ScalarField...)
+
+Apply `f` to corresponding scalar samples on the common element support.
+GLL fields use their stored values. Nodal arguments are sampled in the same
+layout, and elementwise arguments must agree on layout and time columns.
+"""
+function mapScalarField(f, a::ScalarField, b::ScalarField, fields::ScalarField...)
+    operands = (a, b, fields...)
+    sampling = _component_sampling(operands, a)
+    if all(isNodal, operands) && any(x -> x.model.basis === :spectral, operands)
+        sampling = :gll
+    end
+    args = map(x -> _pointwise_element(x, sampling), operands)
+    ref = first(args)
+    for x in args
+        _check_field_sampling(ref, x)
+        ref.model.name == x.model.name && ref.t == x.t && ref.nsteps == x.nsteps ||
+            throw(ArgumentError("mapScalarField: fields must use the same mesh and time columns."))
+    end
+    tags = intersect(map(x -> x.numElem, args)...)
+    index = map(x -> Dict(tag => i for (i,tag) in enumerate(x.numElem)), args)
+    blocks = map(tags) do tag
+        values = map((x, i) -> x.A[i[tag]], args, index)
+        all(v -> size(v) == size(first(values)), values) ||
+            throw(DimensionMismatch("mapScalarField: incompatible sample block sizes on element $tag."))
+        broadcast(f, values...)
+    end
+    return ScalarField(blocks, [;;], ref.t, tags, ref.nsteps, :scalar, ref.model, :field, sampling)
 end
 
 """
@@ -767,8 +802,7 @@ v2 = s .* v  # equivalent to s * v
 ```
 """
 function *(AA::ScalarField, BB::VectorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     B.type == :v3D || error("*(AA::ScalarField, BB::VectorField): Vector field must be 3 dimansional.")
     if A.nsteps != B.nsteps || A.nsteps != 1
@@ -821,7 +855,7 @@ function *(AA::ScalarField, BB::VectorField)
         num[ii] = e
     end
 
-    return VectorField(C, [;;], B.t, num, B.nsteps, B.type, B.model)
+    return VectorField(C, [;;], B.t, num, B.nsteps, B.type, B.model, :field, B.sampling)
 end
 
 """
@@ -843,8 +877,7 @@ Divides a `VectorField` by a `ScalarField` element-wise on matching elements.
 Returns: `VectorField`
 """
 function /(BB::VectorField, AA::ScalarField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     B.type == :v3D || error("/(BB::VectorField, AA::ScalarField): Vector field must be 3 dimansional.")
     if A.nsteps != B.nsteps || A.nsteps != 1
@@ -897,7 +930,7 @@ function /(BB::VectorField, AA::ScalarField)
         num[ii] = e
     end
 
-    return VectorField(C, [;;], B.t, num, B.nsteps, BB.type, B.model)
+    return VectorField(C, [;;], B.t, num, B.nsteps, BB.type, B.model, :field, B.sampling)
 end
 
 """
@@ -909,6 +942,9 @@ layout and column counts must agree. The nodal path requires compatible nodal
 DOF dimensions.
 """
 function +(A::VectorField, B::VectorField)
+    if A.sampling === :gll || B.sampling === :gll
+        A, B = _pointwise_elements(A, B)
+    end
     if isElementwise(A) && isElementwise(B)
         if A.type == B.type
             #if length(A.A) != length(B.A)
@@ -942,25 +978,25 @@ function +(A::VectorField, B::VectorField)
 
             @inbounds for e in dif1
                 ia = a_index[e]
-                C[pos] = A.A[ia]
+                C[pos] = A.sampling === :gll ? copy(A.A[ia]) : A.A[ia]
                 num[pos] = e
                 pos += 1
             end
 
             @inbounds for e in dif2
                 ib = b_index[e]
-                C[pos] = B.A[ib]
+                C[pos] = B.sampling === :gll ? copy(B.A[ib]) : B.A[ib]
                 num[pos] = e
                 pos += 1
             end
 
-            return VectorField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+            return VectorField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("+(A::VectorField, B::VectorField): VectorField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
     elseif length(A.a) != 0 && length(B.a) != 0
         if A.type == B.type
-            return VectorField([], A.a + B.a, A.t, [], A.nsteps, A.type, A.model)
+            return VectorField([], A.a + B.a, A.t, [], A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("+(A::VectorField, B::VectorField): VectorField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
@@ -976,6 +1012,9 @@ Subtract compatible vector fields with the support/layout rules of vector
 addition, retaining the appropriate sign on elements present only in `B`.
 """
 function -(A::VectorField, B::VectorField)
+    if A.sampling === :gll || B.sampling === :gll
+        A, B = _pointwise_elements(A, B)
+    end
     if isElementwise(A) && isElementwise(B)
         if A.type == B.type
             #if length(A.A) != length(B.A)
@@ -1009,7 +1048,7 @@ function -(A::VectorField, B::VectorField)
 
             @inbounds for e in dif1
                 ia = a_index[e]
-                C[pos] = A.A[ia]
+                C[pos] = A.sampling === :gll ? copy(A.A[ia]) : A.A[ia]
                 num[pos] = e
                 pos += 1
             end
@@ -1021,13 +1060,13 @@ function -(A::VectorField, B::VectorField)
                 pos += 1
             end
 
-            return VectorField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+            return VectorField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("-(A::VectorField, B::VectorField): VectorField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
     elseif length(A.a) != 0 && length(B.a) != 0
         if A.type == B.type
-            return VectorField([], A.a - B.a, A.t, [], A.nsteps, A.type, A.model)
+            return VectorField([], A.a - B.a, A.t, [], A.nsteps, A.type, A.model, :field, A.sampling)
         else
             error("-(A::VectorField, B::VectorField): VectorField type ($(A.type) and $(B.type)) is not yet implemented.")
         end
@@ -1058,9 +1097,9 @@ function *(A::VectorField, b::Number)
         @inbounds for i in 1:n
             C[i] = A.A[i] .* b
         end
-        return VectorField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind)
+        return VectorField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind, A.sampling)
     elseif A.a != [;;]
-        return VectorField([], A.a .* b, A.t, [], A.nsteps, A.type, A.model, A.kind)
+        return VectorField([], A.a .* b, A.t, [], A.nsteps, A.type, A.model, A.kind, A.sampling)
     else
         error("*(VectorField, b): internal error")
     end
@@ -1088,9 +1127,9 @@ function /(A::VectorField, b::Number)
         @inbounds for i in 1:n
             C[i] = A.A[i] ./ b
         end
-        return VectorField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind)
+        return VectorField(C, [;;], A.t, A.numElem, A.nsteps, A.type, A.model, A.kind, A.sampling)
     elseif A.a != [;;]
-        return VectorField([], A.a ./ b, A.t, [], A.nsteps, A.type, A.model, A.kind)
+        return VectorField([], A.a ./ b, A.t, [], A.nsteps, A.type, A.model, A.kind, A.sampling)
     else
         error("/(VectorField, b): internal error")
     end
@@ -1105,8 +1144,7 @@ values; column counts must agree. Use `expandTo3D` for two-component nodal
 vector layouts before applying this operation.
 """
 function dot(AA::VectorField, BB::VectorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     if A.nsteps != B.nsteps
         error("*(VectorField, VectorField): nsteps od A and B are not equal ($(A.nsteps) != $(B.nsteps)")
@@ -1162,7 +1200,7 @@ function dot(AA::VectorField, BB::VectorField)
         num[ii] = e
     end
 
-    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 #=
@@ -1230,8 +1268,7 @@ of three-component vectors. Inputs are converted to element-wise storage and
 must have matching column counts. Tensor entries are stored column-major.
 """
 function ∘(AA::VectorField, BB::VectorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     if A.nsteps != B.nsteps
         error("∘(VectorField, VectorField): nsteps od A and B are not equal ($(A.nsteps) != $(B.nsteps)")
@@ -1296,7 +1333,7 @@ function ∘(AA::VectorField, BB::VectorField)
         num[ii] = e
     end
 
-    return TensorField(C, [;;], A.t, num, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, num, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 #=
@@ -1355,8 +1392,7 @@ w = u × v
 ```
 """
 function ×(AA::VectorField, BB::VectorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     if A.nsteps != B.nsteps
         error("×(VectorField, VectorField): nsteps od A and B are not equal ($(A.nsteps) != $(B.nsteps)")
@@ -1412,7 +1448,7 @@ function ×(AA::VectorField, BB::VectorField)
         num[ii] = e
     end
 
-    return VectorField(C, [;;], A.t, num, A.nsteps, :v3D, A.model)
+    return VectorField(C, [;;], A.t, num, A.nsteps, :v3D, A.model, :field, A.sampling)
 end
 
 """
@@ -1448,7 +1484,7 @@ function norm(AA::VectorField)
         C[i] = result
     end
 
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 """
@@ -1489,7 +1525,7 @@ function diagm(AA::VectorField)
             C[i] = result
         end
 
-        return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+        return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
     else
         error("diagm(A::VectorField): A is not a VectorField or dim != 3.")
     end
@@ -1541,8 +1577,7 @@ into 3×3, multiplies, then flattens back.
 Returns: `TensorField`
 """
 function *(AA::TensorField, BB::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     A.nsteps == B.nsteps || error("*(A::TensorField, B::TensorField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
 
@@ -1592,7 +1627,7 @@ function *(AA::TensorField, BB::TensorField)
         num[ii] = e
     end
 
-    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -1604,8 +1639,7 @@ scalar per tensor (i.e., Frobenius inner product).
 Returns: `ScalarField`
 """
 function ⋅(AA::TensorField, BB::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     A.nsteps == B.nsteps || error("*(A::TensorField, B::TensorField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
 
@@ -1656,7 +1690,7 @@ function ⋅(AA::TensorField, BB::TensorField)
         num[ii] = e
     end
 
-    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, num, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 """
@@ -1666,8 +1700,7 @@ Add stored 3×3 tensor entries. Nodal inputs are converted to element-wise
 storage. Operands must have matching element support/order and columns.
 """
 function +(AA::TensorField, BB::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     A.nsteps == B.nsteps || error("+(A::TensorField, B::TensorField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
 
@@ -1694,19 +1727,19 @@ function +(AA::TensorField, BB::TensorField)
 
     @inbounds for e in dif1
         ia = a_index[e]
-        C[pos] = A.A[ia]
+        C[pos] = A.sampling === :gll ? copy(A.A[ia]) : A.A[ia]
         num[pos] = e
         pos += 1
     end
 
     @inbounds for e in dif2
         ib = b_index[e]
-        C[pos] = B.A[ib]
+        C[pos] = B.sampling === :gll ? copy(B.A[ib]) : B.A[ib]
         num[pos] = e
         pos += 1
     end
 
-    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -1716,8 +1749,7 @@ Subtract tensor entries with the support and storage requirements of tensor
 addition. No symmetry or constitutive interpretation is imposed.
 """
 function -(AA::TensorField, BB::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     A.nsteps == B.nsteps || error("-(A::TensorField, B::TensorField): nsteps of A=$(A.nsteps) != nsteps of B=$(B.nsteps)")
 
@@ -1744,7 +1776,7 @@ function -(AA::TensorField, BB::TensorField)
 
     @inbounds for e in dif1
         ia = a_index[e]
-        C[pos] = A.A[ia]
+        C[pos] = A.sampling === :gll ? copy(A.A[ia]) : A.A[ia]
         num[pos] = e
         pos += 1
     end
@@ -1756,7 +1788,7 @@ function -(AA::TensorField, BB::TensorField)
         pos += 1
     end
 
-    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model)
+    return TensorField(C, [;;], A.t, num, A.nsteps, A.type, A.model, :field, A.sampling)
 end
 
 """
@@ -1776,8 +1808,7 @@ use three Cartesian components; columns must agree. Nodal data are converted
 to element-wise values and the intersecting element support is used.
 """
 function *(AA::TensorField, BB::VectorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    b = isNodal(BB) ? nodesToElements(BB) : BB
+    A, b = _pointwise_elements(AA, BB)
 
     b.type == :v3D || error("*(A::TensorField, b::VectorField): Multiply by 2D vector is not yet implemented.")
     A.nsteps == b.nsteps || error("*(A::TensorField, b::VectorField): nsteps of A=$(A.nsteps) != nsteps of b=$(b.nsteps)")
@@ -1836,7 +1867,7 @@ function *(AA::TensorField, BB::VectorField)
         num[ii] = e
     end
 
-    return VectorField(C, [;;], A.t, num, A.nsteps, b.type, A.model)
+    return VectorField(C, [;;], A.t, num, A.nsteps, b.type, A.model, :field, A.sampling)
 end
 
 """
@@ -1847,8 +1878,7 @@ as a vector field. The same three-component, column and intersecting-support
 requirements apply as for `A*b`.
 """
 function *(BB::VectorField, AA::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    b = isNodal(BB) ? nodesToElements(BB) : BB
+    A, b = _pointwise_elements(AA, BB)
 
     b.type == :v3D || error("*(A::TensorField, b::VectorField): Multiply by 2D vector is not yet implemented.")
     A.nsteps == b.nsteps || error("*(A::TensorField, b::VectorField): nsteps of A=$(A.nsteps) != nsteps of b=$(b.nsteps)")
@@ -1904,7 +1934,7 @@ function *(BB::VectorField, AA::TensorField)
         num[ii] = e
     end
 
-    return VectorField(C, [;;], A.t, num, A.nsteps, b.type, A.model)
+    return VectorField(C, [;;], A.t, num, A.nsteps, b.type, A.model, :field, A.sampling)
 end
 
 """
@@ -1920,9 +1950,9 @@ function *(AA::TensorField, b::Number)
         @inbounds for i in 1:n
             C[i] = AA.A[i] .* b
         end
-        return TensorField(C, [;;], AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind)
+        return TensorField(C, [;;], AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind, AA.sampling)
     elseif AA.a != [;;]
-        return TensorField(AA.A, AA.a .* b, AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind)
+        return TensorField(AA.A, AA.a .* b, AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind, AA.sampling)
     else
         error("*(A::TensorField, b): TensorField type ($(AA.type)) is not yet implemented.")
     end
@@ -1950,9 +1980,9 @@ function /(AA::TensorField, b::Number)
         @inbounds for i in 1:n
             C[i] = AA.A[i] ./ b
         end
-        return TensorField(C, [;;], AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind)
+        return TensorField(C, [;;], AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind, AA.sampling)
     elseif AA.a != [;;]
-        return TensorField(AA.A, AA.a ./ b, AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind)
+        return TensorField(AA.A, AA.a ./ b, AA.t, AA.numElem, AA.nsteps, AA.type, AA.model, AA.kind, AA.sampling)
     else
         error("/(A::TensorField, b): TensorField type ($(AA.type)) is not yet implemented.")
     end
@@ -1966,8 +1996,7 @@ Inputs are converted to element-wise data and combined on intersecting support;
 column counts must agree.
 """
 function *(AA::ScalarField, BB::TensorField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     (A.nsteps == 1 || A.nsteps == B.nsteps) || error("*(ScalarField, TensorField): nsteps of ScalarField ($(A.nsteps)) must be one or equal to TensorField ($(B.nsteps))")
 
@@ -2013,7 +2042,7 @@ function *(AA::ScalarField, BB::TensorField)
         num[ii] = e
     end
 
-    return TensorField(C, [;;], B.t, num, B.nsteps, B.type, B.model)
+    return TensorField(C, [;;], B.t, num, B.nsteps, B.type, B.model, :field, B.sampling)
 end
 
 """
@@ -2033,8 +2062,7 @@ nodal inputs to element-wise data. Column counts must agree; choose nonzero
 scalar values for finite results.
 """
 function /(BB::TensorField, AA::ScalarField)
-    A = isNodal(AA) ? nodesToElements(AA) : AA
-    B = isNodal(BB) ? nodesToElements(BB) : BB
+    A, B = _pointwise_elements(AA, BB)
 
     (A.nsteps == 1 || A.nsteps == B.nsteps) || error("/(TensorField, ScalarField): nsteps of ScalarField ($(A.nsteps)) must be one or equal to TensorField ($(B.nsteps))")
 
@@ -2080,7 +2108,7 @@ function /(BB::TensorField, AA::ScalarField)
         num[ii] = e
     end
 
-    return TensorField(C, [;;], B.t, num, B.nsteps, B.type, B.model)
+    return TensorField(C, [;;], B.t, num, B.nsteps, B.type, B.model, :field, B.sampling)
 end
 
 """
@@ -2114,7 +2142,7 @@ function transpose(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2148,7 +2176,7 @@ function adjoint(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2181,7 +2209,7 @@ function unitTensor(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2214,7 +2242,7 @@ function trace(AA::TensorField)
         C[i] = result
     end
 
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 """
@@ -2248,7 +2276,7 @@ function det(AA::TensorField)
         C[i] = result
     end
 
-    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model)
+    return ScalarField(C, [;;], A.t, A.numElem, A.nsteps, :scalar, A.model, :field, A.sampling)
 end
 
 """
@@ -2282,7 +2310,7 @@ function inv(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2330,7 +2358,7 @@ function eigen(AA::TensorField)
             C[idx] = eigenvectors
             c[idx] = eigenvalues
         end
-        return VectorField(c, [;;], A.t, A.numElem, A.nsteps, :v3D, A.model), TensorField(C, [;;], A.t, A.numElem, A.nsteps, :tensor, A.model)
+        return VectorField(c, [;;], A.t, A.numElem, A.nsteps, :v3D, A.model, :field, A.sampling), TensorField(C, [;;], A.t, A.numElem, A.nsteps, :tensor, A.model, :field, A.sampling)
     else
         error("eigen(A::TensorField): A is not a TensorField.")
     end
@@ -2368,7 +2396,7 @@ function sqrt(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2403,7 +2431,7 @@ function cbrt(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 """
@@ -2437,7 +2465,7 @@ function log(AA::TensorField)
         C[i] = result
     end
 
-    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model)
+    return TensorField(C, [;;], A.t, A.numElem, A.nsteps, :e, A.model, :field, A.sampling)
 end
 
 ###############################################################################

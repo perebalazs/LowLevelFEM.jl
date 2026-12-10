@@ -39,17 +39,29 @@ The clamped root restrains translations and rotations. A remote reference
 point at the centroid of the free-end midsurface contour carries a 1000 N
 transverse force. Multipoint constraints and `rigidRotationMap` couple the
 free-end nodes to the reference point, preserving the rigid-body contribution
-of the cross-section rotation. The stiffness and loads are transformed
-consistently using `rigidRotationTransformation`.
+of the cross-section rotation. For stiffness `K0` including the drilling
+stabilization and load vector `f`, the notebook applies the same
+transformation in the stiffness, the load and the displacement recovery.
+
+```julia
+R = rigidRotationMap(mpc_u, mpc_φ)
+T = rigidRotationTransformation(K0, R)
+K1 = T' * K0 * T
+f1 = T' * f
+u0, φ = solveField(Symmetric(K1), f1; support=[bc_u, bc_φ],
+                  mpc=[mpc_u, mpc_φ])
+u = nodesToElements(u0 + R * φ; onPhysicalGroup=surf)
+```
 
 The notebook recovers the physical displacement, membrane and bending
 resultants, transverse shear forces, and in-plane von Mises stresses at the
-top, middle and bottom of the shell thickness. The saved solution illustrates
-combined bending and torsion: the centroid of an open channel does not
-coincide with its shear center, and the rigid end cross-section restrains
-warping. The reference-point displacement is approximately 0.2672 mm in the
-load direction for the saved mesh; the numerical values depend on mesh
-settings and the specified boundary conditions.
+top, middle and bottom of the shell thickness.
+
+The saved mesh gives a reference-point displacement of 0.26553 mm in the
+load direction and a twist of 0.003621 rad about the beam axis. The
+centroidal load has a lever arm about the shear center, and the rigid end
+cross-section restrains warping. The [beam example](u-channel-beam.md)
+places the force through the shear center and uses Saint-Venant torsion.
 
 ## Related
 

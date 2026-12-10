@@ -630,67 +630,37 @@ end
 # Internal assembly
 # ------------------------------------------------------------
 
+function _weak_term_weight(coef, weight)
+    isone(coef) && return weight
+    return weight === nothing ? coef : coef * weight
+end
+
 function _assemble(
-    term::WeakTerm{BilinearTerm}, dom, weight=nothing, gauss=:full,
+    term::WeakTerm{BilinearTerm}, dom, weight=nothing, gauss=:auto,
     threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
     Ω = dom !== nothing && dom.kind === :Ω ? dom.name : nothing
     Γ = dom !== nothing && dom.kind === :Γ ? dom.name : nothing
-    term_weight = if isone(term.coef)
-        weight
-    elseif weight === nothing
-        term.coef
-    else
-        term.coef * weight
-    end
-
+    term_weight = _weak_term_weight(term.coef, weight)
     return ∫(term.term; Ω, Γ, weight=term_weight, gauss, threads, assembly, cache)
 end
 
 function _assemble(
-    expr::WeakSum, dom, weight, gauss=:full,
+    expr::WeakSum, dom, weight, gauss=:auto,
     threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
     _assemble(expr.a, dom, weight, gauss, threads, assembly, cache) +
         _assemble(expr.b, dom, weight, gauss, threads, assembly, cache)
-
 end
 
 function _assemble(
-    term::WeakTerm{LinearTerm}, dom, weight=nothing, gauss=:full,
+    term::WeakTerm{LinearTerm}, dom, weight=nothing, gauss=:auto,
     threads=:auto, assembly::Symbol=:csc, cache=nothing)
 
-    t = term.term
-    chain = t.chain
-
-    if chain isa MatrixChain
-        op   = chain.a
-        mats = chain.mats
-        g    = mats[end]
-    elseif chain isa Tuple && length(chain) == 2
-        op, g = chain
-    else
-        op = chain
-        g  = chain
-    end
-
-    P = op.P
-
-    if dom !== nothing
-        gmsh.model.setCurrent(P.name)
-        _check_domain_dim(P, dom)
-    end
-
-    assemble_linear(
-        op.P,
-        op.op,
-        g;
-        weight = weight,
-        domain = dom,
-        gauss=gauss,
-        threads=threads
-    )
-
+    Ω = dom !== nothing && dom.kind === :Ω ? dom.name : nothing
+    Γ = dom !== nothing && dom.kind === :Γ ? dom.name : nothing
+    term_weight = _weak_term_weight(term.coef, weight)
+    return ∫(term.term; Ω, Γ, weight=term_weight, gauss, threads, cache)
 end
 
 # ------------------------------------------------------------
@@ -698,7 +668,7 @@ end
 # ------------------------------------------------------------
 
 """
-    ∫(expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
+    ∫(expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:auto,
       threads=:auto, assembly=:csc, cache=nothing)
 
 Assemble a finite element operator from a weak-form expression.
@@ -767,17 +737,17 @@ Weak-form expression composed of operators and coefficients.
 
 `gauss`
 
-`:full` or `:reduced` integration, or an `Int` offset to the Gauss rule
-order (not a direct point count). For mesh order `p`, `:full` requests
+`:auto` uses GLL quadrature when a test or trial field has `basis=:spectral`
+and full Gauss quadrature otherwise. `:full`, `:reduced`, an `Int` offset,
+or a Gmsh rule string override that choice. For mesh order `p`, `:full` requests
 `Gauss(2p+1)`. `:reduced` requests `CompositeGauss(max(1,2p-1))` on
 lines, quadrangles, and hexahedra, giving `p`, `p²`, and `p³` points;
 other element shapes use `Gauss(max(1,2p-1))`.
 An integer `k` requests `Gauss(max(1,2p+1+k))`, so `gauss=-2` retains
 the Gauss-family alternative to `:reduced`. Apply selective reduction
 to the complete transverse shear energy of a Reissner–Mindlin shell.
-A string selects a Gmsh rule directly. `:gll` requests experimental
-Gauss-Lobatto-Legendre quadrature and is currently supported only for a single
-spectral bilinear term of the form `P ⋅ P`.
+`:gll` explicitly selects Gauss-Lobatto-Legendre quadrature for spectral
+weak forms, with `p+1` points per axis on complete tensor-product elements.
 
 # Keyword arguments
 
@@ -794,14 +764,13 @@ Boundary physical group name.
 A bilinear form returns a `SystemMatrix`; a linear form returns a nodal
 `ScalarField`, `VectorField`, or `TensorField` of assembled load entries.
 Mixed-field sums may return block `SystemMatrix`s or `SystemVector`s.
-These linear-form entries are equivalent nodal loads, not point samples of the
-integrand.
+The linear-form entries contain equivalent nodal loads.
 
 `Ω` and `Γ` are mutually exclusive physical-group selectors. With neither,
 the field's material groups define the integration domain. `weight` is an
-additional numeric or nodal scalar-field factor. Field-valued coefficients
-must satisfy the nodal-storage requirements checked by the selected path;
-convert explicitly with `elementsToNodes` when needed.
+additional numeric or nodal scalar-field factor. Field-valued coefficients may use nodal values or elementwise values at
+Gmsh nodes when their support covers the integration domain. Elementwise
+GLL coefficients require the matching GLL integration rule.
 
 Use `c1 = AssemblyCache()` once outside a sequence of integrations and pass
 `cache=c1` explicitly to reuse structural CSC patterns for linear and
@@ -822,13 +791,8 @@ and `∫(field)` (a time integral). Use `integrate(P, group, f)` when a scalar
 spatial result is intended.
 """
 function ∫(
-    expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
+    expr::WeakExpr; Ω=nothing, Γ=nothing, weight=nothing, gauss=:auto,
     threads=:auto, assembly::Symbol=:csc, cache::Union{Nothing,AssemblyCache}=nothing)
-
-    gauss === :gll && error(
-        "GLL quadrature currently supports only a single bilinear term of " *
-        "the form P ⋅ P. Weak sums and other WeakExpr forms are not yet implemented."
-    )
 
     assembly in (:csc, :ijv) || error(
         "Unsupported matrix assembly mode $assembly. Expected :csc or :ijv."
@@ -843,7 +807,7 @@ end
 
 """
     ∫(t::BilinearTerm; Ω=nothing, Γ=nothing, weight=nothing,
-      gauss=:full, threads=:auto, assembly=:csc,
+      gauss=:auto, threads=:auto, assembly=:csc,
       csc_matrix=nothing, cache=nothing, element_chunk_size=:auto, updateFrom=nothing)
 
 Assemble one bilinear term.
@@ -858,7 +822,7 @@ independent assembly.
 For automatic pattern management, create an `AssemblyCache()` and pass it
 as `cache=c1`. Its patterns remain unchanged and returned matrix values are
 independent, so no manual resetting is required. Do not combine `cache` with
-`csc_matrix`. GLL and ContactGap use specialized patterns and do not support
+`csc_matrix`. ContactGap uses specialized patterns and does not support
 this cache.
 
 Use `assembly=:ijv` for the legacy triplet-based path. `csc_matrix` and
@@ -870,7 +834,7 @@ field immediately before assembly.
 """
 function ∫(t::BilinearTerm;
     Ω=nothing, Γ=nothing, weight=nothing,
-    gauss=:full,
+    gauss=:auto,
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
@@ -895,38 +859,6 @@ function ∫(t::BilinearTerm;
     Pu = t.a.P
 
     entity_groups = _bilinear_entity_groups(dom === nothing ? t.b.P : Pu, dom, cache)
-
-    if gauss === :gll
-        cache === nothing || throw(ArgumentError("GLL quadrature does not support AssemblyCache."))
-        assembly === :csc || error(
-            "GLL quadrature currently supports only assembly=:csc."
-        )
-        csc_matrix === nothing || error(
-            "GLL quadrature does not yet support csc_matrix reuse."
-        )
-        updateFrom === nothing || error(
-            "GLL quadrature does not support updateFrom."
-        )
-        element_chunk_size === :auto || error(
-            "GLL quadrature does not yet support element_chunk_size."
-        )
-        t.a.P.basis === :spectral || error(
-            "GLL quadrature requires basis=:spectral on the test field."
-        )
-        t.b.P.basis === :spectral || error(
-            "GLL quadrature requires basis=:spectral on the trial field."
-        )
-        isdefined(@__MODULE__, :spectralIntegral) || error(
-            "GLL quadrature requires spectral.jl to be loaded."
-        )
-
-        return spectralIntegral(
-            t;
-            domain=dom,
-            weight=weight,
-            threads=threads
-        )
-    end
 
     Kbuffer = cache === nothing ? csc_matrix : _assembly_pattern(cache,t.b.P,t.a.P,dom,entity_groups)
 
@@ -987,7 +919,7 @@ those of `∫(::BilinearTerm)`.
 """
 function ∫(a::OpApplied, b::OpApplied;
     Ω=nothing, Γ=nothing, weight=nothing,
-    gauss=:full,
+    gauss=:auto,
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
@@ -995,7 +927,7 @@ function ∫(a::OpApplied, b::OpApplied;
     element_chunk_size::Union{Integer,Symbol}=:auto,
     updateFrom=nothing)
 
-    if gauss === :gll || cache !== nothing
+    if cache !== nothing
         return ∫(
             BilinearTerm(a, 1.0, b);
             Ω=Ω,
@@ -1075,11 +1007,7 @@ function ∫(a::OpApplied, b::OpApplied;
 
 end
 
-function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
-
-    gauss === :gll && error(
-        "GLL quadrature for linear forms is not yet implemented."
-    )
+function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:auto, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
 
     dom = _domain_spec(; Ω=Ω, Γ=Γ)
 
@@ -1113,7 +1041,7 @@ function ∫(t::LinearTerm; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full,
 
 end
 
-function ∫(mc::MatrixChain; Ω=nothing, Γ=nothing, weight=nothing, gauss=:full, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
+function ∫(mc::MatrixChain; Ω=nothing, Γ=nothing, weight=nothing, gauss=:auto, threads=:auto, cache::Union{Nothing,AssemblyCache}=nothing)
 
     return ∫(LinearTerm(mc); Ω=Ω, Γ=Γ, weight=weight, gauss=gauss, threads=threads, cache=cache)
 

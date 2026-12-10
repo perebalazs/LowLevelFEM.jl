@@ -94,6 +94,7 @@ Types:
 - `step`: Int
 """
 function probe(A::TensorField, x, y, z; step=1)
+    A.sampling === :gll && return _probe_gll(A, x, y, z, step)
     elementTag, elementType, nodeTags, u, v, w = gmsh.model.mesh.getElementByCoordinates(x, y, z, -1, false)
     elementName, dim, order, numNodes::Int64, localNodeCoord, numPrimaryNodes = gmsh.model.mesh.getElementProperties(elementType)
     comp, fun, ori = gmsh.model.mesh.getBasisFunctions(elementType, [u, v, w], "Lagrange")
@@ -112,6 +113,7 @@ function probe(A::TensorField, x, y, z; step=1)
 end
 
 function probe(A::VectorField, x, y, z; step=1)
+    A.sampling === :gll && return _probe_gll(A, x, y, z, step)
     elementTag, elementType, nodeTags, u, v, w = gmsh.model.mesh.getElementByCoordinates(x, y, z, -1, false)
     elementName, dim, order, numNodes::Int64, localNodeCoord, numPrimaryNodes = gmsh.model.mesh.getElementProperties(elementType)
     comp, fun, ori = gmsh.model.mesh.getBasisFunctions(elementType, [u, v, w], "Lagrange")
@@ -140,6 +142,7 @@ function probe(A::VectorField, x, y, z; step=1)
 end
 
 function probe(A::ScalarField, x, y, z; step=1)
+    A.sampling === :gll && return _probe_gll(A, x, y, z, step)
     elementTag, elementType, nodeTags, u, v, w = gmsh.model.mesh.getElementByCoordinates(x, y, z, -1, false)
     elementName, dim, order, numNodes::Int64, localNodeCoord, numPrimaryNodes = gmsh.model.mesh.getElementProperties(elementType)
     comp, fun, ori = gmsh.model.mesh.getBasisFunctions(elementType, [u, v, w], "Lagrange")
@@ -212,7 +215,7 @@ end
 
 Saves `variable` of type ScalarField, VectorField, or TensorField to a file named `fileName`.
 The name of the file will be complemented with the string "-LLF-Data.jld2".
-The field `kind` is preserved when saving and loading.
+The field `kind` and `sampling` are preserved when saving and loading.
 
 Returns: nothing
 
@@ -236,7 +239,8 @@ function saveField(
         var.nsteps,
         var.type,
         P,
-        var.kind
+        var.kind,
+        var.sampling
     )
 
     @save fileName * "-LLF-Data.jld2" variable
@@ -248,6 +252,16 @@ function saveField(fileName::String, variable::Number)
     @save fileName * "-LLF-Data.jld2" variable
     return nothing
 end
+
+# JLD2 supplies the saved members as a NamedTuple, including files written
+# before the sampling member was introduced.
+function JLD2.rconvert(::Type{T}, data::NamedTuple) where {T<:_SampledField}
+    return T(data.A, data.a, data.t, data.numElem, data.nsteps, data.type, data.model,
+             get(data, :kind, :field), get(data, :sampling, :lagrange))
+end
+
+const _FIELD_FILE_TYPES = Dict("LowLevelFEM.$(nameof(T))" => JLD2.Upgrade(T)
+                               for T in (ScalarField, VectorField, TensorField))
 
 """
     loadField(fileName::String)
@@ -262,8 +276,9 @@ Types:
 - `variable`: ScalarField, VectorField or TensorField
 """
 function loadField(fileName::String)
-    @load fileName * "-LLF-Data.jld2" variable
-    return variable
+    return jldopen(fileName * "-LLF-Data.jld2", "r"; typemap=_FIELD_FILE_TYPES) do file
+        file["variable"]
+    end
 end
 
 """

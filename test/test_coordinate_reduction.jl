@@ -1,14 +1,14 @@
-@testset "Reduced-order vector fields in varying local coordinates" begin
+@testset "Reduced-order vector fields in varying local coordinates ($basis)" for basis in (:lagrange, :spectral)
     with_test_gmsh() do
         structured_rect_mesh(n=2, order=2)
         mat = Material("body")
-        U = Field([mat]; type=:VectorField, dim=2, field=:u, reducedOrder=true)
+        U = Field([mat]; type=:VectorField, dim=2, field=:u, reducedOrder=true, basis)
         angle(x, y, z) = 0.2 + 0.7x + 0.4y
         e1 = VectorField(U, "body", [(x,y,z) -> cos(angle(x,y,z)),
                                      (x,y,z) -> sin(angle(x,y,z)), 0.0])
         coordSys = [CoordinateSystem(e1)]
         Q = rotateNodes(U, only(coordSys)).T
-        T, R = reductionMatrices(U)
+        T, R = basis === :spectral ? spectralTransformation(U) : reductionMatrices(U)
         L = Q * T
         local_u = vectorField(U, "body", [(x,y,z) -> 1+x+2y,
                                           (x,y,z) -> 0.5-y, 0.0])

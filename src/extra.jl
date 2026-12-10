@@ -97,7 +97,7 @@ function initialize(problem::Problem)
     h0 = ScalarField(problem, problem.geometry.nameGap, (x, y, z) -> z)
     h0 = elementsToNodes(h0)
     h = projectScalarField(h0, from=problem.geometry.nameGap, to=problem.material[1].phName, gap=true)
-    h0 = nodesToElements(h, onPhysicalGroup=problem.material[1].phName)
+    h0 = _lagrange_elements(h, onPhysicalGroup=problem.material[1].phName)
     dhdx = elementsToNodes(∂x(h0))
     #dhdx = elementsToNodes(dhdx)
     problem.geometry.h = h
@@ -112,7 +112,7 @@ function initialize(geo::Geometry, mat, non::Int, field, rhs_field)
     h0 = ScalarField(prob, nameTopSurface, (x, y, z) -> z)
     h0 = elementsToNodes(h0)
     h = projectScalarField(h0, from=nameTopSurface, to=nameVolume, gap=true)
-    h0 = nodesToElements(h, onPhysicalGroup=nameVolume)
+    h0 = _lagrange_elements(h, onPhysicalGroup=nameVolume)
     dhdx = elementsToNodes(∂x(h0))
     geo.h = h
     geo.dhdx = dhdx
@@ -474,10 +474,10 @@ function projectScalarField(pp::Union{ScalarField,Vector{ScalarField}}; from="",
 
     if pp isa Vector
         ret = [ScalarField([], reshape(a[:,i], :, 1), [0.0], [], 1, :scalar, problem) for i in 1:rows]
-        ret = [isNodal(pp[i]) ? ret[i] : nodesToElements(ret[i], onPhysicalGroup=to) for i in 1:rows]
+        ret = [isNodal(pp[i]) ? ret[i] : _lagrange_elements(ret[i], onPhysicalGroup=to) for i in 1:rows]
     else
         ret = ScalarField([], reshape(a[:, 1], :, 1), [0.0], [], 1, :scalar, problem)
-        ret = isNodal(pp) ? ret : nodesToElements(ret, onPhysicalGroup=to)
+        ret = isNodal(pp) ? ret : _lagrange_elements(ret, onPhysicalGroup=to)
     end
     return ret
 end
@@ -510,14 +510,14 @@ function fieldsToVolume(p0::Union{ScalarField,Vector{ScalarField}})
 
     if isnothing(p[1].model.geometry.hh)
         ret = projectScalarField(vcat(p[1].model.geometry.h, p), from=p[1].model.material[1].phName, to=p[1].model.geometry.nameVolume)
-        hh = nodesToElements(ret[1], onPhysicalGroup=p[1].model.geometry.nameVolume)
+        hh = _lagrange_elements(ret[1], onPhysicalGroup=p[1].model.geometry.nameVolume)
         p[1].model.geometry.hh = hh
         pp = ret[2:end]
-        pp = [nodesToElements(pp[i], onPhysicalGroup=p[1].model.geometry.nameVolume) for i in eachindex(pp)]
+        pp = [_lagrange_elements(pp[i], onPhysicalGroup=p[1].model.geometry.nameVolume) for i in eachindex(pp)]
         return pp
     else
         pp = projectScalarField(p, from=p[1].model.material[1].phName, to=p[1].model.geometry.nameVolume)
-        pp = [nodesToElements(pp[i], onPhysicalGroup=p[1].model.geometry.nameVolume) for i in eachindex(pp)]
+        pp = [_lagrange_elements(pp[i], onPhysicalGroup=p[1].model.geometry.nameVolume) for i in eachindex(pp)]
         return pp
     end
 end

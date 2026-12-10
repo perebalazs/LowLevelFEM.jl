@@ -131,7 +131,7 @@ Base.:*(w::Union{Number,ScalarField}, t::MatrixChain) =
 
 function ∫(wt::WeightedTerm;
     Ω=nothing, Γ=nothing, weight=nothing,
-    gauss=:full,
+    gauss=:auto,
     threads=:auto,
     assembly::Symbol=:csc,
     csc_matrix=nothing,
@@ -187,7 +187,7 @@ Example:
     K = ∫(B' ⋅ D ⋅ B; Ω="body", gauss=:auto)
 
 With `gauss=:auto`, equal-rule products keep their rule; mixed products
-default to `:full`.
+default to `:full`. Unannotated pairs use the fields' default quadrature.
 """
 full(chain) = withgauss(chain, :full)
 """
@@ -201,7 +201,7 @@ quadrature. This selects integration, not `Problem(reducedOrder=true)`.
 reduced(chain) = withgauss(chain, :reduced)
 
 _as_sumterm(t::ChainSumTerm) = t
-_as_sumterm(x) = ChainSumTerm(x, :full)
+_as_sumterm(x) = ChainSumTerm(x, :auto)
 
 _chain_sum(xs...) = ChainSum([_as_sumterm(x) for x in xs])
 
@@ -251,7 +251,7 @@ function _side_terms(x; transposed=false)
         return [_SideTerm(x.chain, transposed, x.gauss)]
 
     elseif x isa OpApplied || x isa MatrixChain
-        return [_SideTerm(x, transposed, :full)]
+        return [_SideTerm(x, transposed, :auto)]
 
     else
         error("Compound operator: invalid side type $(typeof(x)).")
@@ -676,7 +676,8 @@ single-block option.
 Matrix chains and matrices containing `Number` and `ScalarField` entries use
 the same coefficient evaluation and element kernel as ordinary bilinear terms.
 Each compound term may select `full(...)` or `reduced(...)` quadrature; with
-`gauss=:auto`, mixed-rule products use full integration.
+`gauss=:auto`, unannotated pairs use the fields' default quadrature and
+mixed-rule products use full Gauss integration.
 
 Use `assembly=:ijv` to select the legacy triplet path. Multifield IJV assembly
 is likewise performed independently block by block.
@@ -689,11 +690,6 @@ function ∫(expr::CompoundBilinear;
     csc_matrix=nothing,
     cache::Union{Nothing,AssemblyCache}=nothing,
     element_chunk_size::Union{Integer,Symbol}=:auto)
-
-    gauss === :gll && error(
-        "GLL quadrature for compound or multifield bilinear forms is not yet implemented. " *
-        "Use a single spectral term of the form P ⋅ P."
-    )
 
     assembly ∈ (:ijv, :csc) || error(
         "Unsupported matrix assembly mode $assembly. " *

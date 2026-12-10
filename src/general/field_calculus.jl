@@ -8,7 +8,7 @@ function copy(A::AbstractField)
     e = copy(A.nsteps)
     f = A.type
     g = A.model
-    return T(a, b, c, d, e, f, g, A.kind)
+    return T(a, b, c, d, e, f, g, A.kind, A.sampling)
 end
 
 import Base:show
@@ -22,7 +22,7 @@ function Base.show(io::IO, ::MIME"text/plain", M::Union{ScalarField,VectorField,
     if isNodal(M)
         type = "nodal "
     else
-        type = "elementwise "
+        type = M.sampling === :gll ? "GLL elementwise " : "elementwise "
     end
     
     println(io, type, nameof(typeof(M)))
@@ -69,6 +69,7 @@ the gradient component ∂r/∂(dir) at all nodes of each element.
 - The global problem mesh is accessed via `r.model`.
 """
 function ∂(r::ScalarField, dir::Int)
+    (r.sampling === :gll || (isNodal(r) && r.model.basis === :spectral)) && return ∇(r)[dir]
     #@info "∂: nodal"
     problem = r.model
     gmsh.model.setCurrent(problem.name)
@@ -209,6 +210,7 @@ nodes of each element.
 - Only elementwise → elementwise transformations are performed.
 """
 function ∂e(rr::ScalarField, dir::Int)
+    rr.sampling === :gll && return ∇(rr)[dir]
     #@info "∂e: elementwise scalar derivative"
     problem = rr.model
     gmsh.model.setCurrent(problem.name)
@@ -425,7 +427,7 @@ function ∂t(s::Union{ScalarField,VectorField,TensorField})
         for e in eachindex(s.A)
             time_derivative!(A[e], s.t, s.A[e])
         end
-        return T(A, [;;], s.t, s.numElem, s.nsteps, s.type, s.model)
+        return T(A, [;;], s.t, s.numElem, s.nsteps, s.type, s.model, :field, s.sampling)
     else
         error("∂t: internal error")
     end
@@ -503,7 +505,8 @@ function Base.getindex(v::VectorField, k::Int)
             v.nsteps,
             :scalar,
             v.model,
-            :field
+            :field,
+            v.sampling
         )
     end
 
@@ -611,7 +614,7 @@ function Base.getindex(T::TensorField, i::Int, j::Int)
             Aout[e] = Ae[block:9:end, :]
         end
 
-        return ScalarField(Aout, [;;], T.t, T.numElem, T.nsteps, :scalar, T.model, T.kind)
+        return ScalarField(Aout, [;;], T.t, T.numElem, T.nsteps, :scalar, T.model, T.kind, T.sampling)
     end
 
     # --- nodal ---
@@ -620,7 +623,7 @@ function Base.getindex(T::TensorField, i::Int, j::Int)
         rows = block:9:9*numNodes
         aout = T.a[rows, :]
 
-        return ScalarField([], aout, T.t, T.numElem, T.nsteps, :scalar, T.model, T.kind)
+        return ScalarField([], aout, T.t, T.numElem, T.nsteps, :scalar, T.model, T.kind, T.sampling)
     end
 
     error("TensorField: no data in A or a.")
@@ -785,6 +788,9 @@ function Base.setindex!(v::VectorField, s::ScalarField, k::Int)
 
     # elementwise case
     if v.A != []
+        _check_field_sampling(v, s)
+        v.sampling === :gll && v.numElem != s.numElem &&
+            throw(ArgumentError("VectorField assignment requires matching GLL element tags in the same order."))
         @assert s.A != [] "Cannot assign nodal field into elementwise VectorField."
         @assert length(s.A) == length(v.A) "numElem mismatch in VectorField assignment."
 
@@ -884,6 +890,9 @@ function Base.setindex!(T::TensorField, s::ScalarField, i::Int, j::Int)
 
     # elementwise
     if T.A != []
+        _check_field_sampling(T, s)
+        T.sampling === :gll && T.numElem != s.numElem &&
+            throw(ArgumentError("TensorField assignment requires matching GLL element tags in the same order."))
         @assert s.A != [] "Cannot assign nodal field into elementwise TensorField."
         @assert length(s.A) == length(T.A) "numElem mismatch in TensorField assignment."
 
@@ -1028,6 +1037,7 @@ function mergeFields(uu::Vector{<:LowLevelFEM.AbstractField})
     nodal || elemwise || error("mergeFields: invalid field storage.")
 
     for u in uu
+        _check_field_sampling(u0, u)
         typeof(u) == T ||
             error("mergeFields: all fields must have the same concrete type.")
         u.model === u0.model ||
@@ -1117,7 +1127,7 @@ function mergeFields(uu::Vector{<:LowLevelFEM.AbstractField})
             c += ns
         end
 
-        return T(A, [;;], t, numElem, n, u0.type, u0.model)
+        return T(A, [;;], t, numElem, n, u0.type, u0.model, :field, u0.sampling)
     end
 end
 #=

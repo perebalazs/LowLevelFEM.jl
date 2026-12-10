@@ -859,7 +859,6 @@ function _multifield_mpc_transformation(
         )
 
     problems = K.problems
-    offsets = K.offsets
 
     for c in mpcs
 
@@ -878,11 +877,11 @@ function _multifield_mpc_transformation(
     Rblocks = SparseMatrixCSC{Float64,Int}[]
 
     prunable = Int[]
-    master_full_global = Int[]
+    protected = Int[]
 
     final_offset = 0
 
-    for (i, P) in enumerate(problems)
+    for P in problems
 
         local_mpcs =
             [
@@ -921,10 +920,15 @@ function _multifield_mpc_transformation(
                     local_mpcs
                 )
 
-            append!(
-                master_full_global,
-                offsets[i] .+ local_master
-            )
+            if P.basis === :spectral
+                # Only coordinates that can change a master's value must
+                # survive pruning. Restriction can sample a master when
+                # evaluating an inactive interior coordinate.
+                _, columns, values = findnz(Tp[local_master, :])
+            else
+                columns, _, values = findnz(Rp[:, local_master])
+            end
+            append!(protected, final_offset .+ columns[.!iszero.(values)])
         end
 
         final_offset += size(Tp, 2)
@@ -933,21 +937,7 @@ function _multifield_mpc_transformation(
     T = blockdiag(Tblocks...)
     R = blockdiag(Rblocks...)
 
-    protected = Int[]
-
-    if !isempty(master_full_global)
-
-        RR = R[:, master_full_global]
-
-        I, _, V = findnz(RR)
-
-        for k in eachindex(I)
-            iszero(V[k]) && continue
-            push!(protected, I[k])
-        end
-
-        sort!(unique!(protected))
-    end
+    sort!(unique!(protected))
 
     return T, R, prunable, protected
 end
