@@ -99,6 +99,7 @@ struct Material
     η::Float64
     p₀::Float64
     A::Float64
+    h::Float64
 
     function Material(
         phName::String;
@@ -110,7 +111,8 @@ struct Material
         α = 1.2e-5,
         η = 1e-7,
         p₀ = 0.1,
-        A = 1.0
+        A = 1.0,
+        h = 1.0
     )
         type ∈ (:Hooke, :StVenantKirchhoff, :NeoHookeCompressible, :JFO) ||
             error("Invalid material type: $type. Hint: choose type=:Hooke, :StVenantKirchhoff, :NeoHookeCompressible or :JFO.")
@@ -122,7 +124,7 @@ struct Material
             type,
             ec.E, ec.ν, ec.λ, ec.μ, ec.κ,
             ρ, k, c, α,
-            η, p₀, A
+            η, p₀, A, h
         )
     end
 end
@@ -205,8 +207,9 @@ function material(  phName::String;
         α = 1.2e-5,
         η = 1e-7,
         p₀ = 0.1,
-        A = 1.0)
-    return Material(phName, type=type, E=E, ν=ν, λ=λ, μ=μ, κ=κ, ρ=ρ, k=k, c=c, α=α, η=η, p₀=p₀, A=A)
+        A = 1.0,
+        h = 1.0)
+    return Material(phName, type=type, E=E, ν=ν, λ=λ, μ=μ, κ=κ, ρ=ρ, k=k, c=c, α=α, η=η, p₀=p₀, A=A, h=h)
 end
 
 #=
