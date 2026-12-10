@@ -170,7 +170,7 @@ function spectral_hex_pair(order; shift=(1, 0, 0), disconnected=false, curved=fa
     body = gmsh.model.addDiscreteEntity(3)
     et = gmsh.model.mesh.getElementType("Hexahedron", order)
     _, _, _, nn, reference_coordinates, _ = gmsh.model.mesh.getElementProperties(et)
-    grid = round.(Int, (reshape(reference_coordinates, 3, nn) .+ 1) .* (order / 2))
+    grid = round.(Int, (reshape(reference_coordinates, 3, Int(nn)) .+ 1) .* (order / 2))
     nodes = Dict{NTuple{3,Int},Int}()
     coordinates = Float64[]
     connectivity = Int[]
