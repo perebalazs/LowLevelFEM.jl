@@ -770,6 +770,7 @@ function _sem_collect_1d_elements(
                     gmsh.model.mesh.getElementProperties(
                         et
                     )
+                dim, p0, nFem0, nPrimary0 = Int.((dim, p0, nFem0, nPrimary0))
 
                 dim == 1 ||
                     error(
@@ -1285,6 +1286,7 @@ function _sem_collect_2d_quad_elements(
                     gmsh.model.mesh.getElementProperties(
                         et
                     )
+                dim, p0, nFem0, nPrimary = Int.((dim, p0, nFem0, nPrimary0))
 
                 dim == 2 ||
                     error(
@@ -2003,6 +2005,7 @@ Gmsh nodes in the same tensor-product order as the GLL points.
 """
 function _sem_hex_type_data(element_type::Integer)
     name, dim, p, nFem, reference_coordinates, primary = gmsh.model.mesh.getElementProperties(element_type)
+    dim, p, nFem, primary = Int.((dim, p, nFem, primary))
     n = p + 1
     if dim != 3 || !startswith(name, "Hexahedron") || primary != 8 || p < 1 || nFem != n^3
         throw(ArgumentError("spectralTransformation: expected a complete tensor-product hexahedron with (p+1)^3 nodes, got $name."))
@@ -2571,6 +2574,7 @@ Points use Gmsh's three-coordinate layout. A point element has unit measure.
 """
 function _sem_gll_quadrature(element_type::Integer, order::Integer)
     name, dim, _, nodes, _, primary = gmsh.model.mesh.getElementProperties(element_type)
+    dim, primary = Int.((dim, primary))
     dim == 0 && return (zeros(3), [1.0])
     if !(1 <= dim <= 3 && primary == 2^dim && nodes == (order + 1)^dim)
         throw(ArgumentError("GLL quadrature requires complete tensor-product elements, got $name."))
@@ -2613,6 +2617,7 @@ end
 
 function _sem_grid_data(et)
     name, dim, p, nn, coordinates, primary = gmsh.model.mesh.getElementProperties(et)
+    dim, p, nn, primary = Int.((dim, p, nn, primary))
     if !(dim == 0 || (1 <= dim <= 3 && p >= 1 && primary == 2^dim && nn == (p+1)^dim))
         throw(ArgumentError("GLL sampling requires a complete tensor-product element, got $name."))
     end
@@ -2682,6 +2687,7 @@ function _gll_sample_field(T, problem, definitions, ncomp, layout, times)
                 isempty(elem_tags[i]) && continue
                 et = types[i]
                 _, _, order, _, _, _ = gmsh.model.mesh.getElementProperties(et)
+                order = Int(order)
                 points, weights = _sem_gll_quadrature(et, order)
                 _, _, xyz = gmsh.model.mesh.getJacobians(et, points, entity)
                 nq = length(weights)
