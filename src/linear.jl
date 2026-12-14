@@ -3591,58 +3591,33 @@ end
 =#
 
 """
-    applyBoundaryConditions(problem::Problem, 
-                            supports::Vector{BoundaryCondition}; 
+    applyBoundaryConditions(problem::Problem,
+                            supports::Vector{BoundaryCondition};
                             steps::Int=1)
 
-Create a `ScalarField`, `VectorField` or `TensorField` and applies the boundary 
-conditions `supports` on it. Mesh details are in `problem`. `supports` is `BoundaryCondition`.
-                            
-Returns: ScalarField, VectorField or TensorField
-                            
-Types:
-- `problem`: Problem
-- `supports`: Vector{BoundaryCondition}
+Create a zero-initialized nodal field with `steps` time columns and apply
+`supports` to it. Return a `ScalarField`, `VectorField` or `TensorField`
+according to the number of components in `problem`.
 """
 function applyBoundaryConditions(problem::Problem,
                                  supports::Vector{BoundaryCondition};
                                  steps::Int=1)
-
-    if problem.pdim == 1
-        field = ScalarField(problem, problem.material[1].phName, 0)
-        field = ScalarField(field, steps=steps)
-        field = elementsToNodes(field)
-
+    field_type, layout = if problem.pdim == 1
+        ScalarField, :scalar
     elseif problem.pdim == 2
-        g = ScalarField(problem, problem.material[1].phName, 0)
-        g = ScalarField(g, steps=steps)
-        v = VectorField([g,g,g])
-        v = elementsToNodes(v)
-        v = projectTo2D(v)
-        field = v #ectorField(problem, problem.material[1].phName, v)
-
+        VectorField, :v2D
     elseif problem.pdim == 3
-        g = ScalarField(problem, problem.material[1].phName, 0)
-        g = ScalarField(g, steps=steps)
-        v = VectorField([g,g,g])
-        v = elementsToNodes(v)
-        field = v#ectorField(problem, problem.material[1].phName, v)
-
+        VectorField, :v3D
     elseif problem.pdim == 9
-        g = ScalarField(problem, problem.material[1].phName, 0)
-        g = ScalarField(g, steps=steps)
-        v = TensorField([g g g; g g g; g g g])
-        v = elementsToNodes(v)
-        field = v#tensorField(problem,
-                  #          problem.material[1].phName,
-                   #         v)
+        TensorField, :tensor
     else
         error("Unsupported pdim $(problem.pdim)")
     end
 
-    applyBoundaryConditions!(field, supports)
-
-    return field
+    values = zeros(ndofs(problem), steps)
+    times = collect(range(0.0, Float64(steps - 1); length=steps))
+    field = field_type(Matrix{Float64}[], values, times, Int[], steps, layout, problem)
+    return applyBoundaryConditions!(field, supports)
 end
 
 
