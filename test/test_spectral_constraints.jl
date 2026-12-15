@@ -52,6 +52,34 @@
     end
 end
 
+@testset "High-order quadrilateral Dirichlet traces" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=2, order=8)
+        exact(x, y, z) = sinpi(x) * sinh(π*y) / sinh(π)
+        sides = ("left", "right", "bottom", "top")
+
+        function laplace_problem(basis)
+            P = Field([Material("body")]; type=:ScalarField, dim=2, fieldName=:p, basis)
+            K = Symmetric(∫(Grad(P) ⋅ Grad(P); gauss=:full))
+            f = ∫(P ⋅ 0.0; gauss=:full)
+            support = [BoundaryCondition(side; field=P, p=exact) for side in sides]
+            return P, solveField(K, f; support), support
+        end
+
+        P, sem, support = laplace_problem(:spectral)
+        _, fem, _ = laplace_problem(:lagrange)
+        T, R = spectralTransformation(P)
+        fixed = constrainedDoFs(P, support)
+        prescribed = scalarField(P, "body", exact).a
+        free_r, fixed_r, _ = LowLevelFEM.reduced_bc_data(R, fixed, vec(prescribed))
+
+        @test length(fixed_r) == length(fixed) == 64
+        @test nnz(T[fixed, free_r]) == 0
+        @test sem.a[fixed] ≈ prescribed[fixed] atol=1e-13
+        @test sem.a ≈ fem.a atol=1e-10
+    end
+end
+
 # Reference a pre-existing interior Gmsh node from a physical point element.
 function spectral_constraint_point(name, node)
     entity = gmsh.model.addDiscreteEntity(0)

@@ -1460,60 +1460,13 @@ function _sem_collect_2d_quad_elements(
                         end
                     end
 
-                    # --------------------------------------------------
-                    # Local restriction:
-                    #
-                    #     u_GLL = Re * u_FEM
-                    #
-                    # Evaluate the original Gmsh Lagrange basis at the
-                    # tensor-product GLL points. This keeps the
-                    # implementation independent of Gmsh local node
-                    # ordering.
-                    # --------------------------------------------------
-
-                    localGLL3 =
-                        zeros(
-                            Float64,
-                            3 * nSem
-                        )
-
-                    @inbounds for a in 1:nSem
-                        localGLL3[
-                            3a - 2
-                        ] =
-                            localGLL[a, 1]
-
-                        localGLL3[
-                            3a - 1
-                        ] =
-                            localGLL[a, 2]
-                    end
-
-                    ncomp,
-                    funR,
-                    norient =
-                        gmsh.model.mesh.getBasisFunctions(
-                            et,
-                            localGLL3,
-                            "Lagrange"
-                        )
-
-                    ncomp == 1 ||
-                        error(
-                            "spectralTransformation: expected scalar " *
-                            "Lagrange basis functions for element \"$name\"."
-                        )
-
-                    Re =
-                        Matrix(
-                            transpose(
-                                reshape(
-                                    funR,
-                                    nFem,
-                                    nSem
-                                )
-                            )
-                        )
+                    # Tensor-product endpoint rows keep the restriction of a
+                    # GLL edge node supported exactly on that edge. Evaluating
+                    # the 2D Gmsh basis can leave roundoff outside the edge.
+                    fem_to_grid = _sem_reference_permutation(name, dim, p, nFem, localFem0)
+                    grid = range(-1.0, 1.0; length=n1)
+                    to_gll = _sem_lagrange_matrix(grid, ξGLL)
+                    Re = _sem_tensor_interpolant(to_gll, dim)[:, fem_to_grid]
 
                     # Local consistency check before global assembly.
                     local_inverse_error =
