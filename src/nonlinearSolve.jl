@@ -37,12 +37,14 @@ function _newton_layout(states, mpc, coordSys)
         Q = rotation === nothing ? nothing : rotation.T
         T, R = field_transformation(P, mpc)
         prunable, protected = Int[], Int[]
+        block_sizes = [size(T, 2)]
     else
         K = SystemMatrix(A, nothing, nothing, problems, offsets)
         Q = _build_multifield_coordinate_transformation(K, coordSys)
-        T, R, prunable, protected = _multifield_mpc_transformation(K, mpc)
+        block_sizes = Int[]
+        T, R, prunable, protected = _multifield_mpc_transformation(K, mpc; block_sizes)
     end
-    return (; problems, offsets, K, Q, T, R, mpc, prunable, protected)
+    return (; problems, offsets, K, Q, T, R, mpc, prunable, protected, block_sizes)
 end
 
 function _newton_space(layout, support)
@@ -60,7 +62,14 @@ function _newton_space(layout, support)
     free, prescribed, values = reduced_bc_data_matrix(R, fixed, xD)
     _sem_check_dirichlet(T, prescribed, view(values, prescribed, :), rows, view(xD, rows, :))
     L = Q === nothing ? T : Q*T
-    return (; L, R, free, prescribed, values)
+    # Reduced block boundaries differ from the original nodal offsets.
+    # The spectral Dirichlet basis changes coordinates within each block.
+    ends = cumsum(layout.block_sizes)
+    groups = map(eachindex(ends)) do i
+        lo = i == 1 ? 0 : searchsortedlast(free, ends[i-1])
+        view(free, lo+1:searchsortedlast(free, ends[i]))
+    end
+    return (; L, R, free, prescribed, values, groups)
 end
 
 function _newton_start(x, layout, space)
@@ -76,20 +85,88 @@ _newton_invalid(e) = e isa Union{DomainError,SingularException}
 _newton_invalid(e::TaskFailedException) = _newton_invalid(e.task.result)
 _newton_invalid(e::CompositeException) = !isempty(e.exceptions) && all(_newton_invalid, e.exceptions)
 
-function _newton_evaluate(assemble, x, layout, space)
+# Copy solution data but preserve field descriptors, including SEM metadata.
+_newton_copy_state(x) = deepcopy(x)
+_newton_copy_state(x::AbstractField) = copy(x)
+_newton_copy_state(x::Union{Tuple,NamedTuple}) = map(_newton_copy_state, x)
+_newton_copy_state(x::Array{<:Number}) = copy(x)
+
+struct _StatefulAssembly{F,S,C}
+    source::F
+    load::Float64
+    committed::S
+    copy_state::C
+end
+
+function (a::_StatefulAssembly)(fields...)
+    # Every candidate, including a backtrack, starts from the same history.
+    return a.source(a.load, fields..., a.copy_state(a.committed))
+end
+
+function _newton_parameters(x, n, name)
+    x isa Real && return fill(Float64(x), n)
+    x isa Union{Tuple,AbstractVector} && length(x) == n && all(y -> y isa Real, x) ||
+        throw(ArgumentError("Supply $name as a number or one number per field ($n expected)."))
+    return Float64[x...]
+end
+
+function _newton_scaling(scaling, rtol, atol, n)
+    if scaling === :none
+        rtol isa Real && atol isa Real ||
+            throw(ArgumentError("Use scaling=:auto or field scales for per-field tolerances."))
+        isfinite(rtol) && 0 <= rtol < 1 && isfinite(atol) && atol >= 0 ||
+            throw(ArgumentError("Require 0 ≤ rtol < 1 and finite atol ≥ 0."))
+        return nothing
+    end
+    scales = scaling === :auto ? zeros(n) : _newton_parameters(scaling, n, "scaling")
+    scaling === :auto || all(x -> isfinite(x) && x > 0, scales) ||
+        throw(ArgumentError("Use scaling=:none, :auto, or finite positive reference scales."))
+    rel = _newton_parameters(rtol, n, "rtol")
+    absolute = _newton_parameters(atol, n, "atol")
+    all(x -> 0 <= x < 1, rel) && all(x -> isfinite(x) && x >= 0, absolute) ||
+        throw(ArgumentError("Require 0 ≤ rtol < 1 and finite atol ≥ 0 for each field."))
+    return (; scales, rel, absolute)
+end
+
+# Freeze thresholds for the entire attempt, including the line search.
+function _newton_limits(point, scaling)
+    scaling === nothing && return nothing
+    reference = max.(scaling.scales, point.norms)
+    return max.(scaling.absolute, scaling.rel .* reference)
+end
+
+function _newton_merit(point, limits)
+    point === nothing && return Inf
+    limits === nothing && return point.residual
+    # A zero threshold requires an exactly zero block, including empty blocks.
+    return maximum(eachindex(limits)) do i
+        v = point.norms[i]
+        iszero(v) ? 0.0 : v / limits[i]
+    end
+end
+
+function _newton_evaluate(assemble, x, layout, space, scaling)
     all(isfinite, x) || return nothing
-    state = split_multifield_solution(x, layout.problems, layout.offsets, [0.0])
+    solution = split_multifield_solution(x, layout.problems, layout.offsets, [0.0])
     result = try
-        assemble(_newton_tuple(state)...)
+        assemble(_newton_tuple(solution)...)
     catch e
         _newton_invalid(e) || rethrow()
         return nothing
     end
-    result isa Tuple && length(result) == 2 ||
-        throw(ArgumentError("A nonlinear assembly callback must return (residual, tangent)."))
-    r, K = result
-    K isa SystemMatrix && r isa Union{_NonlinearField,SystemVector} ||
+    if assemble isa _StatefulAssembly
+        result isa Tuple && length(result) == 3 ||
+            throw(ArgumentError("With state, return (residual, tangent, trial_state)."))
+        r, tangent, trial_state = result
+    else
+        result isa Tuple && length(result) == 2 ||
+            throw(ArgumentError("A nonlinear assembly callback must return (residual, tangent)."))
+        r, tangent = result
+        trial_state = nothing
+    end
+    tangent isa Union{SystemMatrix,SymmetricSystemMatrix} && r isa Union{_NonlinearField,SystemVector} ||
         throw(ArgumentError("Expected a nodal residual or SystemVector and a SystemMatrix."))
+    K = parent_system(tangent)
     if layout.K.problems === nothing
         P = layout.K.model
         r.model === P && K.model === P && K.test_model === P ||
@@ -103,19 +180,20 @@ function _newton_evaluate(assemble, x, layout, space)
         throw(DimensionMismatch("The nonlinear residual or tangent has the wrong size."))
     all(isfinite, r.a) && all(isfinite, nonzeros(K.A)) || return nothing
     b = space.L' * r.a
-    residual = norm(view(b, space.free, 1))
+    norms = scaling === nothing ? nothing : [norm(view(b, dofs, 1)) for dofs in space.groups]
+    residual = norms === nothing ? norm(view(b, space.free, 1)) : norm(norms)
     isfinite(residual) || return nothing
-    return (; state, K, b, residual)
+    return (; solution, trial_state, K=tangent, b, residual, norms)
 end
 
 function _newton_direction(point, layout, space, options)
-    Kr = _project_system_matrix(point.K.A, space.L)
+    Kr = _project_system_matrix(system_matrix_data(point.K), space.L)
     free = space.free
     if !isempty(layout.prunable)
         free = _remove_inactive_mpc_dofs(Kr, point.b, free, space.prescribed,
                                          layout.protected, layout.prunable)
     end
-    system = (A=Kr[free,free], B=-point.b[free,:])
+    system = (A=reduced_matrix_wrapper(point.K, Kr[free,free]), B=-point.b[free,:])
     dx = _solve_prepared_system(point.K, system; options...)
     dy = zeros(size(space.L, 2), 1)
     dy[free, :] .= dx
@@ -123,18 +201,20 @@ function _newton_direction(point, layout, space, options)
 end
 
 function _newton_step(assemble, start, layout, space, controls, options)
-    (; rtol, atol, maxiter, line_search, max_backtracks) = controls
+    (; rtol, atol, maxiter, line_search, max_backtracks, scaling) = controls
     x = _newton_start(start, layout, space)
-    point = _newton_evaluate(assemble, x, layout, space)
-    initial = point === nothing ? Inf : point.residual
-    tolerance = point === nothing ? Float64(atol) : max(atol, rtol*initial)
+    point = _newton_evaluate(assemble, x, layout, space, scaling)
+    limits = point === nothing ? nothing : _newton_limits(point, scaling)
+    initial = merit = _newton_merit(point, limits)
+    tolerance = scaling !== nothing ? 1.0 : point === nothing ? Float64(atol) : max(atol, rtol*initial)
     residuals = [initial]
     backtracks = 0
     iterations = 0
     report(status) = (; status, iterations, backtracks, initial, residuals,
-                        residual=point === nothing ? Inf : point.residual, tolerance)
+                        residual=merit, tolerance, block_tolerances=limits,
+                        block_residuals=point === nothing ? nothing : point.norms)
     point === nothing && return nothing, report(:invalid_state)
-    while point.residual > tolerance
+    while merit > tolerance
         iterations == maxiter && return nothing, report(:iteration_limit)
         dx = try
             _newton_direction(point, layout, space, options)
@@ -146,13 +226,14 @@ function _newton_step(assemble, start, layout, space, controls, options)
         α = 1.0
         for j in 0:max_backtracks
             trial = x .+ α .* dx
-            candidate = _newton_evaluate(assemble, trial, layout, space)
+            candidate = _newton_evaluate(assemble, trial, layout, space, scaling)
+            trial_merit = _newton_merit(candidate, limits)
             # Residual merit also applies to a saddle point. Retain the
             # accepted tangent for the next correction without reassembly.
             if candidate !== nothing && (!line_search ||
-                    candidate.residual <= max(tolerance, (1 - 1e-4*α)*point.residual))
-                x, point = trial, candidate
-                push!(residuals, point.residual)
+                    trial_merit <= max(tolerance, (1 - 1e-4*α)*merit))
+                x, point, merit = trial, candidate, trial_merit
+                push!(residuals, merit)
                 break
             end
             if !line_search || j == max_backtracks
@@ -162,7 +243,7 @@ function _newton_step(assemble, start, layout, space, controls, options)
             backtracks += 1
         end
     end
-    return (; x, state=point.state), report(:converged)
+    return (; x, solution=point.solution, state=point.trial_state), report(:converged)
 end
 
 # Construct the load-dependent potential only once per attempted step.
@@ -180,7 +261,8 @@ end
 function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
                        coordSys=CoordinateSystem[], steps::Int=1, adaptive::Bool=true,
                        min_step::Real=1e-6, max_steps::Int=1000,
-                       rtol::Real=1e-8, atol::Real=1e-10, maxiter::Int=25,
+                       scaling=:none, rtol=1e-8, atol=1e-10, maxiter::Int=25,
+                       state=nothing, state_copy=_newton_copy_state,
                        line_search::Bool=true, max_backtracks::Int=12,
                        return_info::Bool=false, verbose::Bool=false,
                        solver=:auto, preconditioner=:auto, solveroptions=(;),
@@ -191,8 +273,10 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
         throw(ArgumentError("Require 0 < min_step ≤ 1/steps."))
     maxiter > 0 && max_backtracks >= 0 ||
         throw(ArgumentError("Require maxiter > 0 and max_backtracks ≥ 0."))
-    isfinite(rtol) && 0 <= rtol < 1 && isfinite(atol) && atol >= 0 ||
-        throw(ArgumentError("Require 0 ≤ rtol < 1 and finite atol ≥ 0."))
+    stateful = state !== nothing
+    stateful && !(source isa Function && applicable(source, 1.0, states..., state)) &&
+        throw(ArgumentError("Use an assembly callback (λ, fields..., state) for history-dependent problems."))
+    scaling = _newton_scaling(scaling, rtol, atol, length(states))
     isempty(states) && throw(ArgumentError("Provide at least one initial field."))
     all(u -> u isa _NonlinearField, states) || throw(ArgumentError("Expected initial nodal fields."))
     problems = Problem[]
@@ -205,7 +289,7 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
         "Load stepping requires work=W, a function of λ, or load-dependent support."))
     layout = _newton_layout(states, mpc, coordSys)
     fixed_space = support isa Function ? nothing : _newton_space(layout, support)
-    controls = (; rtol, atol, maxiter, line_search, max_backtracks)
+    controls = (; rtol, atol, maxiter, line_search, max_backtracks, scaling)
     options = (; solver, preconditioner, solveroptions, preconditioneroptions)
     history = NamedTuple[]
     x = reduce(vcat, (u.a for u in states))
@@ -217,7 +301,8 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
         target >= 1 - 8eps() && (target = 1.0)
         target > λ || throw(NonlinearConvergenceError(history, :step_underflow))
         space = fixed_space === nothing ? _newton_space(layout, support(target)) : fixed_space
-        assemble = _newton_assembly(source, target)
+        assemble = stateful ? _StatefulAssembly(source, target, state, state_copy) :
+                   _newton_assembly(source, target)
         result, report = _newton_step(assemble, x, layout, space, controls, options)
         push!(history, (; load=target, increment=target-λ, report...))
         verbose && @info "Newton load step" history[end]...
@@ -228,10 +313,15 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
             continue
         end
         # Commit only a converged state. Failed attempts never change x or λ.
-        x, λ = result.x, target
+        x, λ, state = result.x, target, result.state
         if λ == 1.0
-            return return_info ? (; solution=result.state, history, residual=report.residual,
-                                    iterations=sum(h.iterations for h in history)) : result.state
+            solution = result.solution
+            if !return_info
+                return stateful ? (solution, state) : solution
+            end
+            info = (; solution, history, residual=report.residual,
+                      iterations=sum(h.iterations for h in history))
+            return stateful ? (; info..., state) : info
         end
         if adaptive
             if report.iterations <= 4 && report.backtracks == 0
@@ -246,14 +336,25 @@ end
 """
     solveField(source::Function; nonlinear=true, initial, support=BoundaryCondition[],
                steps=1, adaptive=true, min_step=1e-6, max_steps=1000,
-               rtol=1e-8, atol=1e-10, maxiter=25, line_search=true,
+               scaling=:none, rtol=1e-8, atol=1e-10, maxiter=25, line_search=true,
+               state=nothing, state_copy=LowLevelFEM._newton_copy_state,
                max_backtracks=12, return_info=false, verbose=false, kwargs...)
 
 Solve stationary equations by Newton iteration. Supply either a function
 `λ -> Π` returning the complete load-dependent energy or a function
 `(λ, u, ...) -> (r, K)` assembling a residual and its consistent tangent in
 global nodal coordinates. The latter can use the nonlinear weak-form DSL.
-Callbacks must be side-effect free because trial states may be rejected.
+For a material with history, supply `state=state0` and define
+`assemble(λ, u, ..., state)` returning `(r, K, trial_state)`. Each evaluation
+starts from the last converged state, including rejected line search trials
+and load retries. The default copies fields (sharing their model), numerical
+arrays, tuples and named tuples, and uses `deepcopy` for other objects.
+Use `state_copy=identity` only if the callback treats the committed state
+as read-only and constructs fresh trial data. Custom copy functions must
+isolate all mutable history. Side effects outside this state are not undone.
+With history the return value is `(solution, state)`, including when the
+solution itself is a tuple. With `return_info=true` use `info.state`.
+The tangent may also be wrapped in `Symmetric` when appropriate.
 
 `initial` is one nodal field or a tuple in system order. The returned solution
 has the same field order. A fixed support is imposed in full at every step.
@@ -265,15 +366,28 @@ Load factors advance from 0 to 1 with initial increment `1/steps`.
 With adaptation, failed attempts restart at the last accepted state with
 half the increment. Easy steps allow growth by 1.5. Set `adaptive=false`
 for equal increments. The line search halves the correction until the
-projected residual norm decreases sufficiently. Convergence requires
+projected residual norm decreases sufficiently. With `scaling=:none` convergence requires
 `norm(r_free) ≤ max(atol, rtol*norm(r_free_initial))` at each step.
 The free components are taken after rotation, approximation and MPC projection.
+
+Use `scaling=:auto` to check each field separately, or give positive
+reference floors in field order, e.g. `scaling=(1e3,1e-4)`. For field `i`
+the threshold is `max(atolᵢ, rtolᵢ * max(norm(rᵢ_initial), floorᵢ))`.
+Automatic scaling sets the floors to zero. Both tolerances can be scalars
+or tuples in scaled mode. Keep `atolᵢ` positive for initially balanced
+fields unless you provide a positive reference floor. A zero threshold
+requires an exactly zero block. Convergence and line search use the maximum
+ratio of field norm to threshold, with convergence at a ratio of at most 1.
+The block thresholds remain fixed during each attempted increment.
+The linear system itself is unchanged.
 
 With `return_info=true` the result contains `solution`, `history`, the final
 `residual`, and the total `iterations` including retries. History includes
 each attempted load, increment, iteration and backtrack counts, initial and
 final residual norms, the sequence `residuals` of accepted iterates,
-tolerance and status. Failure throws
+tolerance and status. With scaling, `residual` and `residuals` are normalized
+ratios. Each attempt reports final unscaled `block_residuals` alongside
+`block_tolerances` when available. Failure throws
 [`NonlinearConvergenceError`](@ref) with the attempt history.
 """
 function solveField(source::Function; initial, nonlinear::Bool=false, kwargs...)

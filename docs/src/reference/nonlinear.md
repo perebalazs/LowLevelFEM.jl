@@ -126,8 +126,8 @@ With fixed data and a single complete potential there is no load path to
 subdivide. A failed Newton solve raises an error. For a load path, `steps`
 sets the initial increment to `1/steps`. Use `adaptive=false` for exactly
 equal increments. A failed attempt can be retried at half its increment with
-adaptation enabled. Only converged states advance the load factor. No
-history variables or other external mutations are rolled back automatically.
+adaptation enabled. Only converged states advance the load factor and commit the supplied
+material history.
 
 ### Direct weak forms
 
@@ -147,11 +147,70 @@ end
 u, p = solveField(assemble; nonlinear=true, initial=(u0,p0), support, steps=4)
 ```
 
-Newton's method tests the Euclidean norm of the **projected free residual**.
-The full residual can contain nonzero support reactions. The line search
-uses the residual norm so it also works for saddle points and nonconservative
-loads. This norm does not rescale blocks with different units. Choose
-consistent units and check both field equations in poorly scaled problems.
+### Field-wise convergence and line search
+
+With the default `scaling=:none`, Newton's method tests the Euclidean norm
+of the projected free residual. Constraint reactions are excluded.
+Use `scaling=:auto` when different fields have different units or magnitudes.
+For instance, take a mixed displacement–pressure functional with fields
+ordered as `(u,p)`.
+
+```julia
+result = solveField(Ψ; nonlinear=true, support, initial=(u0,p0), work=W,
+                    steps=4, scaling=:auto, rtol=1e-8, atol=(1e-8,1e-11),
+                    return_info=true)
+last_step = result.history[end]
+last_step.block_residuals
+last_step.block_tolerances
+```
+
+Each attempted load step starts with the free residual of each block after
+rotation, approximation, MPC projection and prescribed values. For block
+$i$ let $R_i$ denote its norm. The solver freezes the thresholds $T_i$
+for the entire attempt and checks
+
+```math
+T_i = \max\left(a_i,\, b_i\max(R_i^{(0)},s_i)\right),\qquad
+\eta = \max_i R_i/T_i \leq 1.
+```
+
+Here $a_i$ and $b_i$ are the absolute and relative tolerances. Either
+keyword accepts one number or a tuple in field order. The reference floors
+$s_i$ are zero in automatic mode. To keep a meaningful reference when an
+equation starts at equilibrium, set positive floors such as
+`scaling=(1e3,1e-4)` in the respective physical units or choose positive
+absolute tolerances. At zero threshold only a zero residual passes.
+
+The line search uses the same $\eta$ as the stopping test. The history
+reports this dimensionless ratio as `residual` in scaled mode. The block
+norms and thresholds retain their own units. Scaling leaves the tangent,
+right-hand side and linear solve unchanged.
+
+### Material history
+
+Supply the last converged internal variables as `state` to an assembly
+callback. The extra argument follows all solution fields. Return
+`(r, K, trial_state)` from the callback. A typical one-field solve is
+
+```julia
+u, state = solveField(assemble; nonlinear=true, support, initial=u0, state=state0)
+```
+
+For multiple solution fields use `(u,p), state = solveField(...)`. With
+`return_info=true` read `result.solution` and `result.state` separately.
+The callback must compute each trial from the last **converged load step**.
+Newton iterates, line-search trials and failed load attempts cannot advance
+the committed variables. A successful cutback commits its intermediate
+state before continuing toward the original target.
+
+By default, the solver gives the callback an isolated copy on every
+evaluation. Fields retain their mesh descriptors. For custom containers
+supply `state_copy=my_copy` when necessary. Use `state_copy=identity` only
+when the input is read-only and the update returns fresh data. The solver
+cannot undo writes to global arrays, external objects or shared model data.
+See [J2 plasticity with spectral elements](../tutorials/cantilever-sem-plasticity.md)
+for a complete load–unload cycle.
+
 See [`solveField`](@ref) for tolerances, solver options and the attempt log.
 
 ```@docs

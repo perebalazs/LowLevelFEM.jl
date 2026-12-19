@@ -42,7 +42,9 @@ AD work, constraints and the linear solve. `test_energy_mixed.jl` compares
 single-field and mixed Neo-Hookean variations with immediate assembly,
 directional differences and an exact finite stretch. `test_nonlinear_solve.jl`
 checks residual-based backtracking, load cutbacks, changing prescribed
-displacements and direct weak-form callbacks.
+displacements and direct weak-form callbacks. `test_newton_state.jl` checks
+per-field convergence after order reduction and MPC projection in FEM and
+SEM, as well as material history across rejected trials and load cutbacks.
 
 `test_energy_material.jl` loads the optional Tensors extension and checks a
 coupled anisotropic law against analytic stress/tangent values, finite
