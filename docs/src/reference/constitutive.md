@@ -49,8 +49,19 @@ convert that matrix once with `p=[1,2,3,6,4,5]; C=C[p,p]`.
 ```@docs
 tensorToMatrix
 tensorToVector
+vectorToTensor
 ```
 
-Voigt extraction does not impose symmetry or multiply shear entries by two.
-Use constitutive and kinematic conventions consistently, especially for
-anisotropic materials.
+For a small-strain tensor field `ϵ`, convert the tensor shear components
+to engineering shear strains before applying the 3D constitutive matrix.
+The stress vector already contains physical shear stresses.
+
+```julia
+C = ConstitutiveMatrix(:Solid, mat)
+σ = vectorToTensor(C * tensorToVector(ϵ; engineering=true))
+showElementResults(σ[1, 2]; name="Shear stress xy")
+```
+
+By default both conversions leave shear values unchanged. Six components
+produce a symmetric tensor. To preserve both triangles of a general tensor
+field, use `vectorToTensor(vec(tensorToMatrix(T)))`.

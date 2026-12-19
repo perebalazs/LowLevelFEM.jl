@@ -269,6 +269,7 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `updateContact!` | [Reference](contact.md) |
 | `variations` | [Reference](nonlinear.md) |
 | `vectorField` | [Reference](fields.md) |
+| `vectorToTensor` | [Reference](constitutive.md) |
 | `δ` | [Reference](nonlinear.md) |
 | `δ2` | [Reference](nonlinear.md) |
 | `δ_δ2` | [Reference](nonlinear.md) |

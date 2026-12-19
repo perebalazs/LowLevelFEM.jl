@@ -73,9 +73,9 @@ not a stored strain field and does not replace tensor shear conventions.
 
 ## Tensor component conversion
 
-[tensorToMatrix and tensorToVector](constitutive.md) expose scalar components
-for coefficient construction; conversion to Voigt form does not double shear
-entries. See [component conventions](multifield.md#Voigt-convention).
+[`tensorToMatrix` and `tensorToVector`](constitutive.md) expose scalar components
+for coefficient construction. `vectorToTensor` reconstructs a tensor field.
+Use `engineering=true` for [engineering shear strains](multifield.md#Voigt-convention).
 
 ## Related topics
 
