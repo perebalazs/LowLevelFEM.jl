@@ -37,6 +37,13 @@ forms, constraints and GLL material histories. `test_spectral_waves.jl`
 checks axial frequencies under mesh refinement, time-step convergence on an
 assembled mode, and a traveling wave against the analytical periodic solution.
 
+`test_energyFunctional.jl` checks deferred integrals, selective quadrature,
+AD work, constraints and the linear solve. `test_energy_mixed.jl` compares
+single-field and mixed Neo-Hookean variations with immediate assembly,
+directional differences and an exact finite stretch. `test_nonlinear_solve.jl`
+checks residual-based backtracking, load cutbacks, changing prescribed
+displacements and direct weak-form callbacks.
+
 `test_energy_material.jl` loads the optional Tensors extension and checks a
 coupled anisotropic law against analytic stress/tangent values, finite
 differences in engineering Green strain, and an affine DSL energy.

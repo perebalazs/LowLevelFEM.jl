@@ -117,6 +117,7 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `AssemblyCache` | [Reference](multifield.md) |
 | `Nonlinear` | [Reference](nonlinear.md) |
 | `NonlinearAssemblyCache` | Alias of `AssemblyCache` |
+| `NonlinearConvergenceError` | [Reference](nonlinear.md) |
 | `build_csc_pattern` | [Reference](multifield.md) |
 | `collapseMPC` | [Reference](multifield.md) |
 | `consistentToLumped` | [Reference](multifield.md) |

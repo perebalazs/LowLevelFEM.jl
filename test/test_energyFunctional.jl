@@ -32,8 +32,8 @@ using ForwardDiff
             @test_throws ArgumentError Π(ScalarField(U, "body", 1.0))
             V = Field([Material("body")]; type=:ScalarField, dim=1, basis)
             @test_throws ArgumentError Π(scalarField(V, "body", 0.0))
-            @test_throws ArgumentError Π + ∫(work(V))
-            @test_throws ArgumentError Potential(*)(U, V)
+            @test_throws ArgumentError (Π + ∫(work(V)))(exact)
+            @test_throws ArgumentError Potential(identity)(Id(U) + Id(V))
             @test_throws ArgumentError Potential(*)(G, G(exact))
         end
     end
@@ -102,6 +102,7 @@ using ForwardDiff
             ref = solveField(K, Global(f); support, coordSys, mpc)
             u = solveField(Π; linear=true, support, coordSys, mpc)
             @test u.a ≈ ref.a
+            @test solveField(Π; nonlinear=true, support, coordSys, mpc).a ≈ ref.a
             E, r, Kp = variations(Π, u)
             @test Kp.A ≈ K.A
             @test r.a ≈ (K*u - f).a
