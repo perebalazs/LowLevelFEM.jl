@@ -79,6 +79,7 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `Div` | [Reference](multifield.md) |
 | `DoFs` | [Reference](fields.md) |
 | `FDM` | [Reference](heat.md) |
+| `EnergyFunctional` | [Reference](nonlinear.md) |
 | `Field` | [Reference](preprocessing.md) |
 | `Global` | [Reference](solution.md) |
 | `Gradient` | [Reference](nonlinear.md) |
@@ -265,7 +266,12 @@ changes. Existing Julia source files are restricted to docstring changes.
 | `traceLaplaceMatrix` | [Reference](poisson.md) |
 | `unitTensor` | [Reference](operators.md) |
 | `updateContact!` | [Reference](contact.md) |
+| `variations` | [Reference](nonlinear.md) |
 | `vectorField` | [Reference](fields.md) |
+| `δ` | [Reference](nonlinear.md) |
+| `δ2` | [Reference](nonlinear.md) |
+| `δ_δ2` | [Reference](nonlinear.md) |
+| `δ²` | [Reference](nonlinear.md) |
 | `ε` | [Reference](multifield.md) |
 | `∂t` | [Reference](field-calculus.md) |
 | `∂x` | [Reference](field-calculus.md) |

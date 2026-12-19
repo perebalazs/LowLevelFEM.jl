@@ -82,6 +82,9 @@ and several operators can act on the same field. One-component operators
 pass scalars. Operators with multiple components pass vectors in DSL order.
 Explicit coefficient arguments are held fixed in both variations.
 
+With bare operators instead of current states, e.g. `∫(Potential(ψ)(G); Ω="body")`,
+the integral creates an [`EnergyFunctional`](@ref) for later evaluation.
+
 The density must return a real scalar and accept ForwardDiff dual numbers.
 A call with numerical arguments evaluates the density directly. Use
 [`Nonlinear`](@ref) to assemble an explicitly defined pointwise response.
@@ -134,6 +137,7 @@ struct _NonlinearTerm{A,R} <: _NonlinearExpr
 end
 
 function (law::Potential)(args...)
+    any(a -> a isa _EnergyOperator, args) && return _energy_density(law, args)
     any(a -> a isa _NonlinearArgument, args) ||
         return law.fun(args...)
     return _NonlinearTerm(nothing, _NonlinearResponse(law.fun, args))
@@ -419,7 +423,11 @@ end
 
 # Each nonlinear term may have several test and trial fields, with different
 # component counts but a common reference mesh and integration rule.
-function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
+function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache,mode=:both)
+    want_energy = mode === :energy || mode === :all
+    want_r = mode !== :energy && mode !== :tangent
+    want_K = mode !== :energy && mode !== :residual
+    energies = want_energy ? zeros(workers) : nothing
     from_potential = term.test === nothing
     trials = Problem[]
     fields = _NonlinearField[]
@@ -449,9 +457,9 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
     entity_groups = _AssemblyGroup[domain.name => _check_domain_dim(P,domain) for domain in domains]
     spectral = any(Q -> Q.basis === :spectral, tests) || any(Q -> Q.basis === :spectral, trials)
     rule = _weakform_quadrature(_nonlinear_rule(term, gauss), spectral)
-    blocks=[_assembly_pattern(cache,Q,S,dom,entity_groups) for S in tests,Q in trials]
-    values=[[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks]
-    residuals=[[zeros(ndofs(S)) for _ in 1:workers] for S in tests]
+    blocks=want_K ? [_assembly_pattern(cache,Q,S,dom,entity_groups) for S in tests,Q in trials] : nothing
+    values=want_K ? [[i==1 ? K.nzval : zeros(length(K.nzval)) for i in 1:workers] for K in blocks] : nothing
+    residuals=want_r ? [[zeros(ndofs(S)) for _ in 1:workers] for S in tests] : nothing
     coordinates=dense_node_coordinates(P)
     geometry_cache = cache === nothing ? nothing : cache.geometry
 
@@ -505,11 +513,12 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                     base_matrices=[zeros(op_outdim(op,Q),nn*Q.pdim) for (Q,op) in bases]
                     tw=[_nl_operator_workspace(t,nn) for t in testplans]
                     iw=map(a -> a isa _NLInput ? _nl_operator_workspace(a.plan,nn) : nothing,inputs)
-                    tmp=map(a -> a isa _NLInput ? zeros(nout,nn*a.plan.pdim) : nothing, inputs)
+                    tmp=want_K ? map(a -> a isa _NLInput ? zeros(nout,nn*a.plan.pdim) : nothing, inputs) : nothing
                     input_matrices=Vector{Union{Nothing,Matrix{Float64}}}(nothing,length(inputs))
                     test_matrices=Vector{Matrix{Float64}}(undef,length(testplans))
-                    re=[zeros(nn*S.pdim) for S in tests]
-                    Ke=[zeros(nn*S.pdim,nn*Q.pdim) for S in tests,Q in trials]
+                    re=want_r ? [zeros(nn*S.pdim) for S in tests] : nothing
+                    Ke=want_K ? [zeros(nn*S.pdim,nn*Q.pdim) for S in tests,Q in trials] : nothing
+                    energy=0.0
                     ue=[zeros(nn*Q.pdim) for Q in trials]
                     z=zeros(ninput)
                     slots=map(_nl_slot,inputs)
@@ -532,8 +541,8 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                             dh, jac = element_geometry.gradients, element_geometry.jacobians
                             integration_weights = element_geometry.integration_weights
                         end
-                        foreach(v -> fill!(v,0),re)
-                        foreach(v -> fill!(v,0),Ke)
+                        want_r && foreach(v -> fill!(v,0),re)
+                        want_K && foreach(v -> fill!(v,0),Ke)
                         for k in 1:nip
                             hgp=view(h,:,k)
                             _nl_base_matrices!(base_matrices,bases,k,h,dh,nn,jac)
@@ -550,22 +559,38 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                                     slots[j].value=_nonlinear_fixed_at_gp(arg.value,elem,hgp)
                                 end
                             end
-                            if ad===nothing
-                                ad=_nonlinear_ad_workspace(pointfun,z)
-                            end
-                            s,derivative=_nonlinear_value_jacobian!(ad,pointfun,z)
                             wcoef=W===nothing ? 1.0 : _eval_coefficient_at_gp(W,elem,hgp)
                             wcoef isa Number || throw(ArgumentError("Nonlinear weight must be scalar."))
                             w = integration_weights[k]*wcoef
-                            for j in eachindex(inputs)
-                                arg=inputs[j]
-                                arg isa _NLInput || continue
-                                mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
+                            if mode === :energy
+                                energy += w*pointfun(z)
+                                continue
+                            elseif want_K
+                                ad === nothing && (ad = _nonlinear_ad_workspace(pointfun,z))
+                                if want_energy
+                                    density,s,derivative = _potential_variations!(ad,pointfun,z)
+                                    energy += w*(density::Float64)
+                                else
+                                    s,derivative = _nonlinear_value_jacobian!(ad,pointfun,z)
+                                end
+                            else
+                                ad === nothing && (ad = _potential_gradient_workspace(pointfun,z))
+                                s = _potential_gradient!(ad,pointfun,z)
+                            end
+                            if want_K
+                                for j in eachindex(inputs)
+                                    arg=inputs[j]
+                                    arg isa _NLInput || continue
+                                    mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
+                                end
                             end
                             for (i_test,a,rows) in test_slots
                                 Btest = from_potential ? input_matrices[i_test] : test_matrices[i_test]
-                                response = from_potential ? view(s,rows) : s
-                                mul!(re[a],transpose(Btest),response,w,1.0)
+                                if want_r
+                                    response = from_potential ? view(s,rows) : s
+                                    mul!(re[a],transpose(Btest),response,w,1.0)
+                                end
+                                want_K || continue
                                 for j in eachindex(inputs)
                                     arg=inputs[j]
                                     arg isa _NLInput || continue
@@ -574,24 +599,32 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache)
                                 end
                             end
                         end
-                        for (a,S) in enumerate(tests), n in 1:nn, c in 1:S.pdim
-                            row=(Int(connectivity[i][offset+n])-1)*S.pdim+c
-                            residuals[a][worker][row]+=re[a][(n-1)*S.pdim+c]
+                        if want_r
+                            for (a,S) in enumerate(tests), n in 1:nn, c in 1:S.pdim
+                                row=(Int(connectivity[i][offset+n])-1)*S.pdim+c
+                                residuals[a][worker][row]+=re[a][(n-1)*S.pdim+c]
+                            end
                         end
-                        for (a,S) in enumerate(tests),(b,Q) in enumerate(trials)
-                            _nl_scatter!(values[a,b][worker],blocks[a,b],Ke[a,b],
-                                connectivity[i],offset,nn,S.pdim,Q.pdim)
+                        if want_K
+                            for (a,S) in enumerate(tests),(b,Q) in enumerate(trials)
+                                _nl_scatter!(values[a,b][worker],blocks[a,b],Ke[a,b],
+                                    connectivity[i],offset,nn,S.pdim,Q.pdim)
+                            end
                         end
                     end
+                    want_energy && (energies[worker] += energy)
                 end
             end
         end
     end
-    for j in eachindex(blocks)
-        reduce_csc_buffers!(blocks[j].nzval,values[j],workers)
-        dropzeros!(blocks[j])
+    if want_K
+        for j in eachindex(blocks)
+            reduce_csc_buffers!(blocks[j].nzval,values[j],workers)
+            dropzeros!(blocks[j])
+        end
     end
-    return tests,trials,[reduce(+,r) for r in residuals],blocks
+    residual = want_r ? [reduce(+,r) for r in residuals] : nothing
+    return tests,trials,residual,blocks,want_energy ? sum(energies) : 0.0
 end
 
 # The states of different fields are independent; repeating an argument for
@@ -719,7 +752,7 @@ function ∫(expr::_NonlinearExpr; Ω=nothing,Γ=nothing,weight=nothing,
     order=Problem[]
     for (term,w) in entries
         if term isa _NonlinearTerm
-            tests,trials,residual,blocks=_assemble_nonlinear_term(term,dom,w,gauss,workers,cache)
+            tests,trials,residual,blocks,_=_assemble_nonlinear_term(term,dom,w,gauss,workers,cache)
             for (i,Ps) in enumerate(tests)
                 _nl_push_problem!(order,Ps)
                 _nl_add_residual!(rs,Ps,residual[i])

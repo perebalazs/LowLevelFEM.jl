@@ -35,6 +35,20 @@ function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace, f::Low
     return ForwardDiff.DiffResults.gradient(result), ForwardDiff.DiffResults.hessian(result)
 end
 
+function LowLevelFEM._potential_variations!(ws::NonlinearADWorkspace, f::LowLevelFEM._NLPotentialFunction, x)
+    result = ForwardDiff.hessian!(ws.result, f, x, ws.config)
+    return ForwardDiff.DiffResults.value(result), ForwardDiff.DiffResults.gradient(result),
+           ForwardDiff.DiffResults.hessian(result)
+end
+
+function LowLevelFEM._potential_gradient_workspace(f::LowLevelFEM._NLPotentialFunction, x::AbstractVector)
+    return NonlinearADWorkspace(ForwardDiff.GradientConfig(f, x), similar(x))
+end
+
+function LowLevelFEM._potential_gradient!(ws::NonlinearADWorkspace, f, x)
+    return ForwardDiff.gradient!(ws.result, f, x, ws.config)
+end
+
 if LowLevelFEM._PRECOMPILE_NEW
     @setup_workload begin
         if gmsh.isInitialized() == 0
