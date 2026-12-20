@@ -62,10 +62,27 @@ if LowLevelFEM._PRECOMPILE_NEW
                 u = vectorField(U, "body", [0.0, 0.0, 0.0])
                 p = scalarField(Q, "body", 0.0)
                 cache = AssemblyCache()
+                C = ConstitutiveMatrix(:Solid, mat)
+                traction = [0, -1, 0]
+                # Keep the assembly and AD workspace types independent of the
+                # particular closures used in this interactive workflow.
+                density = f -> Potential(Potential{Function}(f))
                 @compile_workload begin
+                    strain = density(e -> e' * C * e / 2)
+                    work = density(v -> v' * traction)
+                    Π = ∫(strain(SymGrad(U)); Ω="body", threads=1) -
+                        ∫(work(U); Γ="right", threads=1)
+                    Π(u)
+                    δ(Π)(u)
+                    δ2(Π)(u)
+                    δ_δ2(Π)(u)
+                    variations(Π, u)
+
                     # A quadratic mixed density exercises the four tangent blocks.
-                    energy = Potential((g, p) -> sum(abs2, g)/2 + p*(g[1]+g[5]+g[9]) - p^2/2)
+                    energy = density((g, p) -> sum(abs2, g)/2 + p*(g[1]+g[5]+g[9]) - p^2/2)
                     ∫(energy(Grad(U)(u), Q(p)); Ω="body", cache, threads=1)
+                    mixed = ∫(energy(Grad(U), Q); Ω="body", cache, threads=1)
+                    variations(mixed, u, p)
                 end
             finally
                 gmsh.finalize()
