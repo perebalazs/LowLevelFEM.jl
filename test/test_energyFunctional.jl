@@ -1,5 +1,49 @@
 using ForwardDiff
 
+@testset "Potential assembly modes" begin
+    @test_throws ArgumentError Potential(abs2; mode=:unknown)
+    @test_throws ArgumentError Potential(abs2; mode="interactive")
+    @test Potential(abs2).mode === :auto
+    @test Potential(Potential{Function}(abs2))(3.0) == 9.0
+    @test Potential(Base.Fix2(^, 2); mode=:interactive)(3.0) == 9.0
+
+    with_test_gmsh() do
+        line_mesh(n=2, order=2)
+        U = Field([Material("body")]; type=:ScalarField, dim=1, fieldName=:u)
+        G = Grad(U)
+        u = scalarField(U, "body", (x,y,z) -> x/2)
+        support = [BoundaryCondition("left"; field=U, u=0.0)]
+        W = ∫(Potential(identity; mode=:interactive)(U); Γ="right", threads=1)
+
+        # ForwardDiff tags reflect the callable type used by the assembly.
+        # Observe it without relying on timings or the internal tag layout.
+        seen = Ref{Any}()
+        law(g) = (seen[] = typeof(g); g^2/2 + g^4/4)
+        direct, stepped = Dict{Symbol,Type}(), Dict{Symbol,Type}()
+        for mode in (:auto, :interactive, :production)
+            ψ = Potential(law; mode)
+            Π = ∫(ψ(G); threads=1)
+            E, r, K = variations(Π, u)
+            direct[mode] = seen[]
+            @test E ≈ ψ(0.5)
+            @test δ(Π)(u).a ≈ r.a
+            @test δ2(Π)(u).A ≈ K.A
+            rr, KK = ∫(ψ(G(u)); threads=1)
+            @test seen[] === direct[mode]
+            @test rr.a ≈ r.a
+            @test KK.A ≈ K.A
+            v = solveField(Π; nonlinear=true, support, steps=2, work=0.625*W)
+            stepped[mode] = seen[]
+            @test v.a ≈ u.a
+            δ_δ2(Π)(u)
+            @test seen[] === direct[mode]
+        end
+        @test direct[:auto] === direct[:interactive] === stepped[:interactive]
+        @test stepped[:auto] === stepped[:production] === direct[:production]
+        @test direct[:interactive] !== direct[:production]
+    end
+end
+
 @testset "Single-field energy functionals ($basis)" for basis in (:lagrange, :spectral)
     @testset "Axial rod and prescribed displacement" begin
         with_test_gmsh() do

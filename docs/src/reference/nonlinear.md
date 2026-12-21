@@ -39,6 +39,37 @@ use ForwardDiff and support its nested differentiation in nonlinear
 assembly. `Gradient` preserves the input array shape. `Grad(U)` creates
 the spatial weak-form operator for the field descriptor `U`.
 
+## Choosing an assembly mode
+
+Start with `Nonlinear(σ)` for a stress response or `Potential(ψ)` for an
+energy density. Both accept the same optional `mode` keyword.
+
+```julia
+σ(ε) = C * ε
+Nonlinear(σ)                     # Automatic choice
+Nonlinear(σ; mode=:interactive)  # Edit the formula and rerun a notebook
+Nonlinear(σ; mode=:production)   # Assemble the same law many times
+
+ψ(ε) = ε' * C * ε / 2
+Potential(ψ)                     # Automatic choice
+Potential(ψ; mode=:interactive)  # Edit the formula and rerun a notebook
+Potential(ψ; mode=:production)   # Assemble the same law many times
+```
+
+The default `mode=:auto` shares compiled assembly code across formulas for
+direct evaluations, linear solves and single-step Newton solves. With
+`solveField(...; nonlinear=true, steps=...)` and more than one requested
+load step, Julia specializes assembly for each response or density. This
+also applies to integrals evaluated directly inside a Newton callback.
+Adaptive retries do not switch modes.
+
+Use `:interactive` to keep the shared code even during load stepping.
+In a hand-written Newton loop, `:auto` treats each integral as a direct
+evaluation. Choose `:production` if faster repeated calls outweigh the
+longer first compilation. An explicit mode applies only to that response
+or density. All modes use the same quadrature and derivatives. To declare
+a linear energy problem, use `linear=true` or `quadratic=true` as described below.
+
 ## Single-field energy functionals
 
 Bare operators defer integration until a nodal field is supplied. For a bar

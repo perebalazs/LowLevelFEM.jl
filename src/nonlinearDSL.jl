@@ -31,8 +31,14 @@ Gradient(ψ, F::AbstractArray) =
 Derivative(ψ, p) =
     error("Derivative requires ForwardDiff. Load it with `using ForwardDiff`.")
 
+function _check_assembly_mode(mode)
+    mode === :auto || mode === :interactive || mode === :production ||
+        throw(ArgumentError("Assembly mode must be :auto, :interactive or :production."))
+    return mode
+end
+
 """
-    Nonlinear(f)
+    Nonlinear(f; mode=:auto)
 
 Wrap a pointwise physical response `f` for automatic linearization of a weak
 form. Calling the wrapper on numerical arguments calls `f` directly. Calling
@@ -58,13 +64,24 @@ Several operator arguments can be supplied, including different nodal
 solutions on the same mesh, e.g. `q(T(t), Grad(U)(u))`. Fixed numeric and ScalarField coefficients
 (including mixed coefficient matrices) can also be explicit response arguments.
 They are held constant in differentiation. No Gauss-point history is stored.
+
+The default `:auto` shares compiled assembly code across responses for direct
+integration. In a Newton assembly callback with `steps > 1`, it specializes
+on the response type. Use `:interactive` to always favor fast startup or
+`:production` for repeated assembly in your own loop. As with [`Potential`](@ref),
+the mode does not change the quadrature or differentiation rules.
 """
 struct Nonlinear{F}
     fun::F
+    mode::Symbol
+
+    Nonlinear{F}(fun; mode=:production) where {F} = new{F}(fun, _check_assembly_mode(mode))
 end
 
+Nonlinear(fun; mode=:auto) = Nonlinear{typeof(fun)}(fun; mode)
+
 """
-    Potential(ψ)
+    Potential(ψ; mode=:auto)
 
 Wrap a scalar potential density `ψ` for variational assembly with ForwardDiff.
 Pass the current nodal fields through the operators used in the density:
@@ -85,13 +102,40 @@ Explicit coefficient arguments are held fixed in both variations.
 With bare operators instead of current states, e.g. `∫(Potential(ψ)(G); Ω="body")`,
 the integral creates an [`EnergyFunctional`](@ref) for later evaluation.
 
+Choose how Julia compiles the assembly for this density.
+
+- `:interactive` shares compiled assembly code across different formulas.
+  Use this when editing a model in a notebook.
+- `:production` specializes assembly on the density's concrete type. The
+  first call can take longer, but repeated assembly can be faster.
+- `:auto` (default) uses `:interactive` for direct evaluations and linear
+  solves. Newton solves of energy functionals use `:production` when the
+  requested number of load steps is greater than one.
+
+The mode leaves the energy, quadrature and differentiation rules unchanged.
+
 The density must return a real scalar and accept ForwardDiff dual numbers.
 A call with numerical arguments evaluates the density directly. Use
 [`Nonlinear`](@ref) to assemble an explicitly defined pointwise response.
 """
 struct Potential{F}
     fun::F
+    mode::Symbol
+
+    Potential{F}(fun; mode=:production) where {F} = new{F}(fun, _check_assembly_mode(mode))
 end
+
+Potential(fun; mode=:auto) = Potential{typeof(fun)}(fun; mode)
+
+# Erase the callable type only at the assembly boundary. Numeric calls keep
+# the original callable, including callable structs that do not subtype Function.
+struct _SharedLaw
+    fun::Any
+    automatic::Bool
+end
+(law::_SharedLaw)(args...) = law.fun(args...)
+_assembly_law(law::Union{Nonlinear,Potential}) = law.mode === :production ? law.fun :
+    _SharedLaw(law.fun, law.mode === :auto)
 
 const _NonlinearField = Union{ScalarField,VectorField,TensorField}
 
@@ -126,7 +170,7 @@ end
 function (law::Nonlinear)(args...)
     any(a -> a isa _NonlinearArgument, args) ||
         return law.fun(args...)
-    return _NonlinearResponse(law.fun, args)
+    return _NonlinearResponse(_assembly_law(law), args)
 end
 
 abstract type _NonlinearExpr end
@@ -140,7 +184,7 @@ function (law::Potential)(args...)
     any(a -> a isa _EnergyOperator, args) && return _energy_density(law, args)
     any(a -> a isa _NonlinearArgument, args) ||
         return law.fun(args...)
-    return _NonlinearTerm(nothing, _NonlinearResponse(law.fun, args))
+    return _NonlinearTerm(nothing, _NonlinearResponse(_assembly_law(law), args))
 end
 
 ⋅(a::Union{OpApplied,MatrixChain}, r::_NonlinearResponse) = _NonlinearTerm(a, r)
@@ -421,9 +465,19 @@ function _nl_scatter!(nzval,K,Ke,connectivity,offset,nn,ps,pu)
     return nothing
 end
 
+# Resolve the solver context once, before dispatching to the threaded kernel.
+# A weak form may already have been built outside the Newton callback.
+function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache,mode=:both)
+    f = term.response.fun
+    if f isa _SharedLaw && f.automatic && get(task_local_storage(), _SharedLaw, false)
+        term = _NonlinearTerm(term.test, _NonlinearResponse(f.fun, term.response.args))
+    end
+    return _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
+end
+
 # Each nonlinear term may have several test and trial fields, with different
 # component counts but a common reference mesh and integration rule.
-function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache,mode=:both)
+function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
     want_energy = mode === :energy || mode === :all
     want_r = mode !== :energy && mode !== :tangent
     want_K = mode !== :energy && mode !== :residual

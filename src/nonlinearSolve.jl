@@ -303,7 +303,11 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
         space = fixed_space === nothing ? _newton_space(layout, support(target)) : fixed_space
         assemble = stateful ? _StatefulAssembly(source, target, state, state_copy) :
                    _newton_assembly(source, target)
-        result, report = _newton_step(assemble, x, layout, space, controls, options)
+        # A user callback can call ∫ directly. Scope the hint to this task
+        # and restore any enclosing solve's choice even if the callback throws.
+        result, report = task_local_storage(_SharedLaw, steps > 1) do
+            _newton_step(assemble, x, layout, space, controls, options)
+        end
         push!(history, (; load=target, increment=target-λ, report...))
         verbose && @info "Newton load step" history[end]...
         if result === nothing

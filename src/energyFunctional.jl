@@ -34,7 +34,7 @@ function _energy_density(law, args)
         _nl_push_problem!(problems, P)
         _EnergyInput(op, P)
     end
-    return _EnergyDensity(problems, law.fun, inputs)
+    return _EnergyDensity(problems, _assembly_law(law), inputs)
 end
 
 struct _EnergyIntegral{D,W,G}

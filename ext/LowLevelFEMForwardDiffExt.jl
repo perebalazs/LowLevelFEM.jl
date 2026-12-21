@@ -64,12 +64,9 @@ if LowLevelFEM._PRECOMPILE_NEW
                 cache = AssemblyCache()
                 C = ConstitutiveMatrix(:Solid, mat)
                 traction = [0, -1, 0]
-                # Keep the assembly and AD workspace types independent of the
-                # particular closures used in this interactive workflow.
-                density = f -> Potential(Potential{Function}(f))
                 @compile_workload begin
-                    strain = density(e -> e' * C * e / 2)
-                    work = density(v -> v' * traction)
+                    strain = Potential(e -> e' * C * e / 2)
+                    work = Potential(v -> v' * traction)
                     Π = ∫(strain(SymGrad(U)); Ω="body", threads=1) -
                         ∫(work(U); Γ="right", threads=1)
                     Π(u)
@@ -78,11 +75,22 @@ if LowLevelFEM._PRECOMPILE_NEW
                     δ_δ2(Π)(u)
                     variations(Π, u)
 
+                    B = SymGrad(U)
+                    stress = Nonlinear(e -> C * e + sum(abs2, e) * e)
+                    ∫(B' ⋅ stress(B(u)); Ω="body", threads=1)
+
                     # A quadratic mixed density exercises the four tangent blocks.
-                    energy = density((g, p) -> sum(abs2, g)/2 + p*(g[1]+g[5]+g[9]) - p^2/2)
+                    energy = Potential((g, p) -> sum(abs2, g)/2 + p*(g[1]+g[5]+g[9]) - p^2/2)
                     ∫(energy(Grad(U)(u), Q(p)); Ω="body", cache, threads=1)
                     mixed = ∫(energy(Grad(U), Q); Ω="body", cache, threads=1)
                     variations(mixed, u, p)
+
+                    # Compile both test operators and all four mixed blocks.
+                    mixed_stress = Nonlinear((e, p) -> C * e + p * [1, 1, 1, 0, 0, 0])
+                    pressure = Nonlinear((e, p) -> e[1] + e[2] + e[3] - p)
+                    form = B' ⋅ mixed_stress(B(u), Q(p)) + Q ⋅ pressure(B(u), Q(p))
+                    ∫(form; Ω="body", threads=1)
+                    ∫(form; Ω="body", cache, threads=1)
                 end
             finally
                 gmsh.finalize()
