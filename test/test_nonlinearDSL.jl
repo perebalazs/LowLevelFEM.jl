@@ -1,5 +1,63 @@
 using ForwardDiff
 
+@testset "Nonlinear assembly modes" begin
+    @test Nonlinear(identity).mode === :auto
+    @test_throws ArgumentError Nonlinear(identity; mode=:unknown)
+    @test_throws ArgumentError Nonlinear(identity; mode="interactive")
+    @test Nonlinear(Nonlinear{Function}(abs2))(3.0) == 9.0
+    @test Nonlinear(Base.Fix2(^, 2); mode=:interactive)(3.0) == 9.0
+
+    with_test_gmsh() do
+        line_mesh(n=2, order=2)
+        U = Field([Material("body")]; type=:ScalarField, dim=1, fieldName=:u)
+        G = Grad(U)
+        u = scalarField(U, "body", (x,y,z) -> x/2)
+        initial = scalarField(U, "body", 0.0)
+        support = [BoundaryCondition("left"; field=U, u=0.0)]
+        f = ∫(U ⋅ 0.625; Γ="right")
+        reaction = ∫(U ⋅ (-0.625); Γ="left")
+        tangent = ∫(G ⋅ 1.75 ⋅ G)
+
+        # ForwardDiff's input type identifies which assembly code ran.
+        seen = Ref{Any}()
+        law(g) = (seen[] = typeof(g); g + g^3)
+        direct, stepped = Dict{Symbol,Type}(), Dict{Symbol,Type}()
+        for mode in (:auto, :interactive, :production)
+            σ = Nonlinear(law; mode)
+            @test σ(0.5) == 0.625
+            assemble = (λ,s) -> begin
+                r, K = ∫(G' ⋅ σ(G(s)); threads=1)
+                return r - λ*f, K
+            end
+            r, K = assemble(0.0, u)
+            direct[mode] = seen[]
+            @test r.a ≈ f.a + reaction.a
+            @test K.A ≈ tangent.A
+            v = solveField(assemble; support, initial, nonlinear=true, steps=2)
+            stepped[mode] = seen[]
+            @test v.a ≈ u.a
+            assemble(1.0, v)
+            @test seen[] === direct[mode]
+            if mode === :auto
+                stateful = (λ,s,h) -> (assemble(λ,s)..., h+1)
+                w, h = solveField(stateful; support, initial, nonlinear=true, steps=2, state=0)
+                @test w.a ≈ u.a
+                @test h == 2
+                @test seen[] === stepped[mode]
+                @test solveField(assemble; support, initial, nonlinear=true).a ≈ u.a
+                @test seen[] === direct[mode]
+                broken = (λ,s) -> error("assembly failed")
+                @test_throws ErrorException solveField(broken; support, initial, nonlinear=true, steps=2)
+                assemble(1.0, v)
+                @test seen[] === direct[mode]
+            end
+        end
+        @test direct[:auto] === direct[:interactive] === stepped[:interactive]
+        @test stepped[:auto] === stepped[:production] === direct[:production]
+        @test direct[:interactive] !== direct[:production]
+    end
+end
+
 @testset "Energy Gradient and Derivative" begin
     F = [1.1 0.2 -0.1; 0.03 0.9 0.07; 0.06 -0.04 1.2]
     weights = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]

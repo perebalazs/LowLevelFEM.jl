@@ -850,7 +850,8 @@ Returns
 """
 function _multifield_mpc_transformation(
     K::SystemMatrix,
-    mpcs::Vector{MPC}
+    mpcs::Vector{MPC};
+    block_sizes=nothing
     )
 
     K.problems === nothing &&
@@ -905,6 +906,7 @@ function _multifield_mpc_transformation(
 
         push!(Tblocks, Tp)
         push!(Rblocks, Rp)
+        block_sizes === nothing || push!(block_sizes, size(Tp, 2))
 
         if !isempty(local_mpcs)
 

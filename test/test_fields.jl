@@ -61,6 +61,43 @@ end
     end
 end
 
+@testset "Voigt vectors and full tensors" begin
+    M = [1 4 6; 4 2 5; 6 5 3]
+    @test vectorToTensor(1:6) == M
+    @test vectorToTensor(reshape(1:6, 6, 1)) == M
+    @test vectorToTensor([1,2,3,8,10,12]; engineering=true) == M
+    @test vectorToTensor(1:9) == [1 4 7; 2 5 8; 3 6 9]
+    @test_throws DimensionMismatch vectorToTensor(zeros(2, 3))
+    @test_throws DimensionMismatch vectorToTensor(zeros(5))
+    @test_throws ArgumentError vectorToTensor(1:9; engineering=true)
+
+    with_test_gmsh() do
+        structured_box_mesh(n=1, order=2)
+        mat = Material("body")
+        for basis in (:lagrange, :spectral)
+            U = Field([mat]; type=:VectorField, dim=3, fieldName=:u, basis)
+            T = TensorField(U, "body", Float64.(M))
+            v = tensorToVector(T)
+            B = vectorToTensor(reshape(v, 6, 1))
+            @test B.A == T.A
+            @test B.sampling == T.sampling
+            @test B.numElem == T.numElem
+            @test B.model === U
+            e = tensorToVector(T; engineering=true)
+            @test vectorToTensor(e; engineering=true).A == T.A
+            @test vectorToTensor(v).A == T.A
+            σ = vectorToTensor(ConstitutiveMatrix(:Solid, mat) * e)
+            test_constant_field(σ, mat.λ * tr(M) * I + 2mat.μ * M)
+            full = TensorField(U, "body", reshape(collect(1.0:9.0), 3, 3))
+            @test vectorToTensor(vec(tensorToMatrix(full))).A == full.A
+            N = mergeFields([elementsToNodes(T), elementsToNodes(2T)])
+            C = vectorToTensor(tensorToVector(N; engineering=true); engineering=true)
+            @test isNodal(C) && C.t == N.t && C.nsteps == 2
+            @test C.a == N.a
+        end
+    end
+end
+
 @testset "Field representation and eigen metadata lifecycle" begin
     with_test_gmsh() do
         structured_rect_mesh(n=1)

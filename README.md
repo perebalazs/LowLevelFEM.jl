@@ -203,8 +203,21 @@ u = u + Δu
 Create `cache` once before the Newton loop. It reuses CSC patterns and, by
 default, reference geometry for nonlinear terms. `geometry=false` retains only
 CSC patterns. Clear the cache with `empty!(cache)` after remeshing. Coupled and
-mixed forms assemble block residuals and tangents with the same syntax. The
-caller controls convergence and load stepping. See the [nonlinear DSL tutorial](docs/src/tutorials/nonlinear-large-deformation.md).
+mixed forms assemble block residuals and tangents with the same syntax.
+
+For the same example, define the stored energy and the external work of the
+downward traction. The nonlinear solver then follows the stationary points of
+`Ψ - λ*W` up to full load.
+
+```julia
+Ψ = ∫(Potential(ψ)(B); Ω="body", cache)
+W = ∫(Potential(v -> -v[2])(Pu); Γ="right", cache)
+u = solveField(Ψ; nonlinear=true, support=[bc], work=W, steps=4)
+energy, r, K = variations(Ψ - W, u)
+```
+
+The solver also accepts mixed energies and direct residual/tangent callbacks.
+See the [nonlinear DSL tutorial](docs/src/tutorials/nonlinear-large-deformation.md).
 
 ### For interactive work with custom geometries
 

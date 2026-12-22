@@ -38,22 +38,36 @@ adjacent elements retain independent states even at coincident points.
 
 ## Equilibrium and load history
 
-Assemble the internal force and the consistent tangent with the same GLL
-rule. In each trial evaluation, the accepted material history is held fixed.
-The following fragment runs inside the load-step iteration.
+The notebook calls the general Newton solver once per requested load level.
+Each interval starts from the previous converged displacement and material
+state. The load factor `t` interpolates from the previous force to the next
+one, including on the unloading branch. The example uses full Newton
+corrections. If an increment fails, the solver can still subdivide the
+interval without changing the requested output levels.
 
 ```julia
-trial = return_mapping(u, state)
-f_int = ∫(B ⋅ tensorToVector(trial.σ); Ω="body", gauss=:gll)
-r = f_ext - f_int
-K = ∫(B ⋅ material_tangent(trial) ⋅ B; Ω="body", gauss=:gll, cache)
-u += solveField(Symmetric(K), r; support)
+reference = max(maximum(abs, loads), 1.0) * norm(view(f_unit.a, free, :))
+
+function assemble(t, u, accepted)
+    F = previous + t*(force - previous)
+    trial = return_mapping(u, accepted)
+    f_int = ∫(B ⋅ tensorToVector(trial.σ); Ω="body", gauss=:gll)
+    K = ∫(B ⋅ material_tangent(trial) ⋅ B; Ω="body", gauss=:gll, cache)
+    return f_int - F*f_unit, Symmetric(K), (; trial.εp, trial.α, trial.σ_vm)
+end
+
+u, state = solveField(assemble; nonlinear=true, support, initial=u,
+                      state, state_copy=identity, scaling=(reference,),
+                      rtol=1e-7, atol=0.0, maxiter=300, line_search=false)
 ```
 
-Accept the new history when the force residual on the free degrees of
-freedom reaches the tolerance. The notebook also lets you hold the stiffness
-at its elastic value with `update_stiffness=false` to compare the
-equilibrium iterations.
+The residual is internal minus external force. Newton solves
+`K*Δu = -r` on the free subspace. The reference floor is the norm of the
+peak applied force on free DOFs, so unloading to zero still has a finite
+tolerance. The return map creates fresh fields and reads the accepted
+history without modifying it. This permits `state_copy=identity`. Only
+a converged increment updates the material history. Set
+`update_stiffness=false` in the notebook to compare with the elastic tangent.
 
 With the default quadratic mesh, the mean tip deflection is about 1.721 mm
 at maximum load and 0.330 mm after unloading. The load–deflection plot uses
