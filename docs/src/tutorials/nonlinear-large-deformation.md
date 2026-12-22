@@ -1,8 +1,10 @@
 # Nonlinear Formulations with the DSL
 
 A nonlinear model needs kinematics, a constitutive response, an assembled
-residual/tangent, and an equilibrium iteration. The DSL exposes the assembly
-pieces; `solveField` solves a linear system and does not run Newton iteration.
+residual/tangent, and an equilibrium iteration. Use `solveField(K, R; support)`
+for a single linear correction. For a complete Newton solve, pass an energy
+functional or an assembly callback with `nonlinear=true`. See the
+[nonlinear solver options](@ref mixed-energy-newton).
 The old dedicated total-Lagrangian assembly functions remain in the
 [legacy nonlinear reference](../reference/nonlinear.md).
 
@@ -11,7 +13,7 @@ The old dedicated total-Lagrangian assembly functions remain in the
 For a single nodal unknown, `Nonlinear` can assemble the residual and its
 consistent Jacobian of the **discretized** weak form in the same quadrature
 loop. It uses the optional ForwardDiff extension (`using ForwardDiff`).
-Existing linear assembly and `solveField` do not require ForwardDiff.
+Existing linear assembly and matrix-based solves do not require ForwardDiff.
 
 For example, consider temperature-dependent diffusion with
 `q(t,g) = (1 + t^2) * g`. The finite-element form can be written almost
@@ -121,10 +123,10 @@ assembly.
 
 The nonlinear DSL supports single-step nodal states, `Ω`/`Γ`, scalar
 weights, a common Gauss rule per nonlinear term and threaded CSC assembly.
-GLL, nonlinear ContactGap linearization, stored Gauss-point history and a
-built-in Newton solver are not included. The user controls the iteration and
-load steps; for nonzero prescribed values use homogeneous correction
-conditions after setting the prescribed values in the current solution.
+Spectral fields default to GLL quadrature. Nonlinear ContactGap linearization
+and stored Gauss-point history remain outside this DSL. In a manual Newton
+loop, set prescribed values in the current solution and use homogeneous
+correction conditions. The built-in solver handles this projection automatically.
 
 ## Assemble from a scalar potential
 
@@ -152,6 +154,16 @@ four tangent blocks. LowLevelFEM obtains the test operators from the state
 arguments. External loads can be assembled separately and applied to the
 residual as above. Use `Nonlinear` for explicitly prescribed response laws,
 including the linearization of a follower load.
+
+Pass bare operators to defer evaluation until the current fields are known.
+For a conservative external work functional `W` and initial fields `u0, p0`,
+the same density can drive an adaptive mixed solve.
+
+```julia
+Ψ = ∫(energy(G, Q); Ω="body", cache=c1)
+u, p = solveField(Ψ; initial=(u0,p0), support, work=W, nonlinear=true, steps=4)
+E, r, K = variations(Ψ - W, u, p)
+```
 
 ## Kinematics from a displacement field
 
@@ -189,9 +201,9 @@ See [Constitutive API](../reference/constitutive.md) for conventions and restric
 At each load step, evaluate the residual and a consistent tangent for the chosen
 reference/current configuration. Material and geometric terms, follower loads,
 constraints and any contact active-set updates must all match that formulation.
-Solve the linearized correction with `solveField`, update the displacement,
-and check both residual and increment convergence. This is an algorithmic
-outline, not a complete generic nonlinear solver.
+The built-in solver checks convergence of the free residual at each load
+step. Keep a manual loop when you need an additional increment criterion
+or explicit updates of internal material variables.
 
 For a concrete DSL geometric-stiffness application, see
 [Linear Buckling and Prestressed Natural Frequencies](buckling-and-prestressed-modes.md).

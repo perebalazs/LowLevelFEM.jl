@@ -7,7 +7,7 @@ export showDeformationResults
 export grad_xy
 export materialTangentMatrix, initialStressMatrix, externalTangentFollower, internalForceVector
 export IIPiolaKirchhoffStress
-export energyMaterial, tensorToMatrix, tensorToVector, IIPiolaKirchhoff, tangentMatrix
+export energyMaterial, tensorToMatrix, tensorToVector, vectorToTensor, IIPiolaKirchhoff, tangentMatrix
 
 """
     nodePositionVector(problem)
@@ -3778,11 +3778,12 @@ end
 end
 
 """
-    tensorToVector(T::TensorField)
+    tensorToVector(T::TensorField; engineering=false)
 
 Extract tensor entries in Voigt order. Symmetry is assumed by the physical
-interpretation, but is not checked or imposed. Shear components are copied
-without an engineering-strain factor of two.
+interpretation, but is not checked or imposed. By default the shear components
+are copied unchanged. Use `engineering=true` for strains to double them as
+required by [`ConstitutiveMatrix`](@ref). See also [`vectorToTensor`](@ref).
 
 # Arguments
 - `T`: symmetric tensor field
@@ -3797,8 +3798,62 @@ A vector of `ScalarField`s in the ordering:
 v = tensorToVector(S)
 ```
 """
-function tensorToVector(T::TensorField)
-    return [T[i, j] for (i, j) in VOIGT3D]
+function tensorToVector(T::TensorField; engineering::Bool=false)
+    v = [T[i, j] for (i, j) in VOIGT3D]
+    if engineering
+        # Component extraction already allocated independent data.
+        for i in 4:6
+            v[i].a .*= 2
+            for block in v[i].A
+                block .*= 2
+            end
+        end
+    end
+    return v
+end
+
+"""
+    vectorToTensor(v; engineering=false)
+
+Convert a vector or single-column matrix of six components in Voigt order
+`[xx, yy, zz, xy, yz, zx]` to a symmetric 3×3 tensor. For engineering strains
+set `engineering=true` to halve the last three components. Leave it off for
+stress. Nine entries specify a full tensor in Julia column-major order,
+matching `T[k]` and `vec(tensorToMatrix(T))`.
+
+Numeric components give a matrix. Scalar fields give a [`TensorField`](@ref).
+An entirely nodal input stays nodal. Elementwise data retain their sampling.
+
+```julia
+σ = vectorToTensor(C * tensorToVector(ϵ; engineering=true))
+σxx = σ[1, 1]
+```
+"""
+function vectorToTensor(v::Union{AbstractVector,AbstractMatrix}; engineering::Bool=false)
+    size(v, 2) == 1 && length(v) in (6, 9) ||
+        throw(DimensionMismatch("vectorToTensor expects a vector or a single column with 6 or 9 entries, got size $(size(v))."))
+    if length(v) == 6
+        xx, yy, zz, xy, yz, zx = v
+        if engineering
+            xy, yz, zx = 0.5*xy, 0.5*yz, 0.5*zx
+        end
+        M = [xx xy zx; xy yy yz; zx yz zz]
+    else
+        engineering && throw(ArgumentError("Engineering shear applies only to six Voigt components."))
+        M = reshape(collect(v), 3, 3)
+    end
+    all(x -> x isa Number, M) && return M
+    all(x -> x isa ScalarField && isNodal(x), M) || return TensorField(M)
+
+    # TensorField(matrix) converts nodal fields to element samples.
+    ref = M[1]
+    a = Matrix{Float64}(undef, 9 * size(ref.a, 1), ref.nsteps)
+    for (k, s) in enumerate(M)
+        s.model === ref.model && size(s.a) == size(ref.a) && s.t == ref.t && s.kind == ref.kind ||
+            throw(ArgumentError("Nodal tensor components must share the same model, steps and field kind."))
+        a[k:9:end, :] .= s.a
+    end
+    return TensorField([], a, copy(ref.t), Int[], ref.nsteps, :tensor, ref.model, ref.kind)
 end
 
 """
