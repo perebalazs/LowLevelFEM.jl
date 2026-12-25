@@ -76,7 +76,7 @@ function _transient_field(P, a, t)
            P.pdim == 3 ? :v3D : P.pdim == 9 ? :tensor :
            error("Transient: unsupported component count $(P.pdim).")
     FT = P.pdim == 1 ? ScalarField : P.pdim in (2, 3) ? VectorField : TensorField
-    return FT(Matrix{Float64}[], Matrix{Float64}(a), collect(t), Int[], length(t), kind, P)
+    return FT(Matrix{Float64}[], convert(Matrix{Float64}, a), collect(t), Int[], length(t), kind, P)
 end
 
 function split_multifield_solution(X::AbstractMatrix, problems::Vector{Problem},

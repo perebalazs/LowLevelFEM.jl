@@ -72,7 +72,12 @@ end
             @test δ(δ(Π))(exact).A ≈ K.A
             @test solveField(Π; support).a ≈ exact.a
             @test solveField(Π; support).a ≈ solveField(K, f; support).a
-            @test_throws ArgumentError solveField(∫(Potential(g -> g^4)(G)); support)
+            plain = ∫(ψ(G); Ω="body") - ∫(work(U); Γ="right")
+            @test solveField(plain; support).a ≈ exact.a
+            @test solveField(plain; support, nonlinear=false).a ≈ exact.a
+            @test_throws ArgumentError solveField(plain; support, linear=false)
+            @test_throws ArgumentError solveField(plain; support, linear=true, nonlinear=true)
+            @test_throws ArgumentError solveField(strain; support, work=load)
             @test_throws ArgumentError Π(ScalarField(U, "body", 1.0))
             V = Field([Material("body")]; type=:ScalarField, dim=1, basis)
             @test_throws ArgumentError Π(scalarField(V, "body", 0.0))
@@ -144,7 +149,7 @@ end
             coordSys = [CoordinateSystem(VectorField(U, "body", [0.6, 0.8, 0.0]))]
             mpc = [MPC(master="left", slave="right", field=U, ux=false, uy=true)]
             ref = solveField(K, Global(f); support, coordSys, mpc)
-            u = solveField(Π; linear=true, support, coordSys, mpc)
+            u = solveField(Π; support, coordSys, mpc)
             @test u.a ≈ ref.a
             @test solveField(Π; nonlinear=true, support, coordSys, mpc).a ≈ ref.a
             E, r, Kp = variations(Π, u)

@@ -258,8 +258,19 @@ function _newton_assembly(source::Function, λ)
     return (states...) -> source(λ, states...)
 end
 
+# Stack one field at a time to avoid an extra full block matrix for long paths.
+function _newton_saved_solution(snapshots, loads, layout)
+    fields = map(eachindex(layout.problems)) do i
+        P = layout.problems[i]
+        rows = layout.offsets[i] .+ (1:ndofs(P))
+        _transient_field(P, stack(x -> view(x, rows, 1), snapshots), loads)
+    end
+    return length(fields) == 1 ? only(fields) : tuple(fields...)
+end
+
 function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
                        coordSys=CoordinateSystem[], steps::Int=1, adaptive::Bool=true,
+                       save_every=nothing,
                        min_step::Real=1e-6, max_steps::Int=1000,
                        scaling=:none, rtol=1e-8, atol=1e-10, maxiter::Int=25,
                        state=nothing, state_copy=_newton_copy_state,
@@ -269,6 +280,8 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
                        preconditioneroptions=(;))
     steps > 0 && max_steps >= steps ||
         throw(ArgumentError("Require 1 ≤ steps ≤ max_steps."))
+    save_every === nothing || (save_every isa Integer && !(save_every isa Bool) && save_every > 0) ||
+        throw(ArgumentError("save_every must be a positive integer or nothing."))
     0 < min_step <= 1/steps ||
         throw(ArgumentError("Require 0 < min_step ≤ 1/steps."))
     maxiter > 0 && max_backtracks >= 0 ||
@@ -292,6 +305,9 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
     controls = (; rtol, atol, maxiter, line_search, max_backtracks, scaling)
     options = (; solver, preconditioner, solveroptions, preconditioneroptions)
     history = NamedTuple[]
+    snapshots = save_every === nothing ? nothing : Matrix{Float64}[]
+    loads = save_every === nothing ? nothing : Float64[]
+    accepted = 0
     x = reduce(vcat, (u.a for u in states))
     λ = 0.0
     step = 1.0/steps
@@ -318,8 +334,15 @@ function _solve_newton(source, states; support=BoundaryCondition[], mpc=MPC[],
         end
         # Commit only a converged state. Failed attempts never change x or λ.
         x, λ, state = result.x, target, result.state
+        accepted += 1
+        if save_every !== nothing && (λ == 1.0 || accepted % save_every == 0)
+            # Each new step starts from a fresh projection, leaving x intact.
+            push!(snapshots, x)
+            push!(loads, λ)
+        end
         if λ == 1.0
-            solution = result.solution
+            solution = save_every === nothing ? result.solution :
+                       _newton_saved_solution(snapshots, loads, layout)
             if !return_info
                 return stateful ? (solution, state) : solution
             end
@@ -339,7 +362,7 @@ end
 
 """
     solveField(source::Function; nonlinear=true, initial, support=BoundaryCondition[],
-               steps=1, adaptive=true, min_step=1e-6, max_steps=1000,
+               steps=1, adaptive=true, save_every=nothing, min_step=1e-6, max_steps=1000,
                scaling=:none, rtol=1e-8, atol=1e-10, maxiter=25, line_search=true,
                state=nothing, state_copy=LowLevelFEM._newton_copy_state,
                max_backtracks=12, return_info=false, verbose=false, kwargs...)
@@ -373,6 +396,13 @@ for equal increments. The line search halves the correction until the
 projected residual norm decreases sufficiently. With `scaling=:none` convergence requires
 `norm(r_free) ≤ max(atol, rtol*norm(r_free_initial))` at each step.
 The free components are taken after rotation, approximation and MPC projection.
+
+By default, return only the final solution. With `save_every=k` (a positive
+integer), store every k-th converged load step and always the final step once.
+The initial guess, rejected attempts and intermediate iterations are excluded.
+Each returned field has one column per saved step and the corresponding load
+factors in `.t` for [`showDoFResults`](@ref). For exactly 20 frames use
+`steps=20, adaptive=false, save_every=1`. Material state remains final-only.
 
 Use `scaling=:auto` to check each field separately, or give positive
 reference floors in field order, e.g. `scaling=(1e3,1e-4)`. For field `i`

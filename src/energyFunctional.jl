@@ -65,9 +65,8 @@ remeshing, as for ordinary weak forms.
 Passing applied operators instead, e.g. `∫(ψ(G(u)); Ω="body")`, still
 assembles the residual and tangent immediately.
 
-Set `quadratic=true` to declare that the density is at most quadratic in
-the unknown (including constant and affine terms). This is a user assertion
-for [`solveField`](@ref), not a numerical test.
+The optional `quadratic=true` annotation is retained for compatibility.
+It records a property of the density without testing it or selecting a solver.
 """
 struct EnergyFunctional{T<:Tuple}
     model::Union{Problem,Nothing}
@@ -219,19 +218,21 @@ variations(Π::EnergyFunctional, states::_NonlinearField...) = _evaluate_energy(
 _energy_zero(problems) = Tuple(_nl_field(P, zeros(ndofs(P)), IdDict()) for P in problems)
 
 """
-    solveField(Π::EnergyFunctional; linear=Π.quadratic, support, kwargs...)
-    solveField(Π::EnergyFunctional; nonlinear=true, initial=nothing, work=nothing, kwargs...)
+    solveField(Π::EnergyFunctional; support, kwargs...)
+    solveField(Π::EnergyFunctional; nonlinear=true, initial=nothing, work=nothing,
+               steps=1, save_every=nothing, kwargs...)
 
-Find a stationary point of an at most quadratic potential by solving
-`K*u = -δ(Π)(0)` once. Declare each integral with `quadratic=true` or pass
-`linear=true` here to assert that the total potential is at most quadratic.
-Do not use this assertion for a nonlinear problem.
+By default, solve `K*u = -δ(Π)(0)` once, with `K = δ²(Π)(0)`. This assumes
+that the total potential is at most quadratic in all unknowns together.
+The solver does not test this assumption. For a solution-dependent tangent,
+set `nonlinear=true`. The older `linear=true` keyword remains valid.
 
 With `nonlinear=true`, use Newton iterations starting from a nodal field or
 tuple of fields (zero by default). For proportional loading, pass the positive
 external work `work=W` separately to solve `Π - λ*W`. Without `work`, `Π`
-is the complete potential. See the callback method of `solveField` for load
-stepping, line search and convergence options.
+is the complete potential. Use `save_every=1` to return all converged load
+steps as columns of each field, with load factors in `.t`. See the callback
+method of `solveField` for load stepping, line search and convergence options.
 
 The energy and its derivatives use global components. The ordinary linear
 solver handles prescribed values, MPCs, local coordinate systems, spectral
@@ -249,9 +250,7 @@ function solveField(Π::EnergyFunctional; linear::Union{Nothing,Bool}=nothing, n
     end
     initial === nothing && work === nothing ||
         throw(ArgumentError("Set nonlinear=true when using initial or work."))
-    something(linear, Π.quadratic) || throw(ArgumentError(
-        "The linear solver requires an at most quadratic potential. " *
-        "If this holds, pass linear=true or declare each integral with quadratic=true."))
+    linear === false && throw(ArgumentError("Set nonlinear=true for a nonlinear solve."))
     u0 = _energy_zero(Π.problems)
     r, K = δ_δ2(Π)(u0...)
     r.a .*= -1

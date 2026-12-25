@@ -93,6 +93,11 @@ end
         @test [h.status for h in info.history] == [:invalid_state,:converged,:converged]
         @test info.state.loads == [0.5,1.0]
         @test all(info.solution.a .≈ 1.)
+        path, committed = solveField(restricted; nonlinear=true, initial, state,
+                                     line_search=false, save_every=2)
+        @test path.t == [1.0] # the rejected attempt does not advance the save counter
+        @test path.a ≈ info.solution.a
+        @test committed.loads == info.state.loads
         @test isempty(state.loads) && all(iszero,state.data.A[1])
         @test_throws NonlinearConvergenceError solveField(restricted; nonlinear=true, initial,
             state, line_search=false, adaptive=false)

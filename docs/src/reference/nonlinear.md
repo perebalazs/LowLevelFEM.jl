@@ -67,8 +67,7 @@ Use `:interactive` to keep the shared code even during load stepping.
 In a hand-written Newton loop, `:auto` treats each integral as a direct
 evaluation. Choose `:production` if faster repeated calls outweigh the
 longer first compilation. An explicit mode applies only to that response
-or density. All modes use the same quadrature and derivatives. To declare
-a linear energy problem, use `linear=true` or `quadratic=true` as described below.
+or density. All modes use the same quadrature and derivatives.
 
 ## Single-field energy functionals
 
@@ -87,17 +86,19 @@ EA, F = 100.0, 5.0
 φ = Potential(s -> -F*s)
 Π = ∫(ψ(G); Ω="body") + ∫(φ(U); Γ="right")
 support = [BoundaryCondition("left"; field=U, u=0.0)]
-u = solveField(Π; support, linear=true)
+u = solveField(Π; support)
 energy, r, K = variations(Π, u)
 gmsh.finalize()
 ```
 
-With `quadratic=true` on **each** integral use `solveField(Π; support)`.
-Either declaration asserts that the total energy is at most quadratic.
-Without a declaration the linear solver rejects the request. Use
-`nonlinear=true` to solve general stationary equations. With local
-axes the energy still uses global components, and prescribed components
-and MPCs use the solver's local axes.
+By default, `solveField(Π; support)` assumes that the total potential is at
+most quadratic in the unknowns. Its second variation is then constant, so
+one linear solve suffices. **Set `nonlinear=true` if the tangent depends on
+the unknowns.** The solver does not detect nonlinearity. Omitting the flag
+in that case gives only the linearization at zero, which can be singular.
+The older `linear=true` and `quadratic=true` annotations remain optional.
+With local axes the energy still uses global components, and prescribed
+components and MPCs use the solver's local axes.
 
 Use `Π(u)`, `δ(Π)(u)` or `δ2(Π)(u)` for a single quantity and
 `δ_δ2(Π)(u)` for the pair. The equivalent forms `δ²(Π)` and `δ(δ(Π))`
@@ -159,6 +160,31 @@ sets the initial increment to `1/steps`. Use `adaptive=false` for exactly
 equal increments. A failed attempt can be retried at half its increment with
 adaptation enabled. Only converged states advance the load factor and commit the supplied
 material history.
+
+### Animating the load path in Gmsh
+
+By default, the solver returns only the final fields. To animate 20 equal
+load increments, use the same mixed problem with fixed step size.
+
+```julia
+u, p = solveField(Ψ; support, nonlinear=true, work=W,
+                  steps=20, adaptive=false, save_every=1)
+showDoFResults(u, :uvec; visible=true, factor=1.0)
+showDoFResults(p, :p)
+openPostProcessor()
+```
+
+In Gmsh, press Play to animate the displacement. Select the pressure view
+to see the corresponding pressure field. Column `j` of `u.a` and `p.a`
+corresponds to load factor `u.t[j] == p.t[j]`, rather than physical time.
+Use `u.a[:, end]` and `p.a[:, end]` for the final nodal values.
+
+With `save_every=k`, the solver saves every k-th converged step and always
+includes the final step exactly once. The initial guess is not an equilibrium
+solution in general and is excluded. With the default `adaptive=true`, the
+number of frames may differ from `steps`. Rejected attempts appear only in
+`result.history` when `return_info=true`. The saved fields are then in
+`result.solution`. The solver returns only the final material state.
 
 ### Direct weak forms
 

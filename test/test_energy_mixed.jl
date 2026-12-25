@@ -97,12 +97,33 @@ end
         @test B(v,p) ≈ A(v)
         @test [h.load for h in info.history] ≈ [1/3,2/3,1.]
         @test all(h -> h.status == :converged && h.residual <= h.tolerance, info.history)
+        path = solveField(B; support, nonlinear=true, work=traction*W, steps=3,
+                          adaptive=false, save_every=1, return_info=true, rtol=1e-10)
+        vs, ps = path.solution
+        @test vs.model === U && ps.model === Q
+        @test vs.nsteps == ps.nsteps == 3
+        @test vs.t == ps.t == [h.load for h in path.history]
+        @test vs.a[:,end] ≈ vec(v.a)
+        @test ps.a[:,end] ≈ vec(p.a)
+        # Read both Gmsh views back, including intermediate displacements and pressures.
+        uv = showDoFResults(vs, :uvec; factor=1.0)
+        pv = showDoFResults(ps, :p)
+        for j in 1:vs.nsteps
+            _, nodes, values, t, nc = gmsh.view.getModelData(uv, j-1)
+            @test t == vs.t[j] && nc == 3
+            @test first.(values) ≈ vs.a[2 .* nodes .- 1, j]
+            stretch = 1 + maximum(first.(values))
+            @test 2*(stretch - inv(stretch)) + 20*log(stretch)/stretch ≈ t*traction
+            _, _, pressures, tp, np = gmsh.view.getModelData(pv, j-1)
+            @test tp == t && np == 1
+            @test all(isapprox.(first.(pressures), 20*log(stretch)))
+        end
         @test iszero(norm(u0.a)) && iszero(norm(p0.a))
         @test_throws ArgumentError solveField(B; support, initial=(p0,u0), nonlinear=true)
         # One linear solve and the nonlinear solver agree in the quadratic limit.
         G = Grad(U)
         C = ∫(Potential((g,s)->sum(abs2,g)/2 + s*(g[1]+g[4]) - s^2/2)(G,Q)) - W
-        ul, pl = solveField(C; support, linear=true)
+        ul, pl = solveField(C; support)
         un, pn = solveField(C; support, nonlinear=true)
         @test un.a ≈ ul.a
         @test pn.a ≈ pl.a
