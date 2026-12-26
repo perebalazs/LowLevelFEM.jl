@@ -604,6 +604,14 @@ function _lagrange_elements(f::_SampledField; onPhysicalGroup="")
     return nodesToElements(f; onPhysicalGroup, sampling=:lagrange)
 end
 
+# Gmsh 5 returns all face shapes together from getElementFaceNodes.
+# Select the fixed-width API once so mixed triangular/quad faces keep their stride.
+const _element_face_nodes_by_type = if isdefined(gmsh.model.mesh, :getElementFaceNodesByType)
+    gmsh.model.mesh.getElementFaceNodesByType
+else
+    gmsh.model.mesh.getElementFaceNodes
+end
+
 """
     elementsToElements(
         S::Union{ScalarField,VectorField,TensorField};
@@ -1105,7 +1113,7 @@ function elementsToElements(
             end
         else
             for faceType in (3, 4)
-                faceNodes = gmsh.model.mesh.getElementFaceNodes(
+                faceNodes = _element_face_nodes_by_type(
                     elementType,
                     faceType,
                     -1,

@@ -676,8 +676,12 @@ struct Problem
         end
         name = gmsh.model.getCurrent()
         ensureContiguousNodeTags!()
-        gmsh.option.setString("General.GraphicsFontEngine", "Cairo")
-        gmsh.option.setString("View.Format", "%.6g")
+        if gmsh.GMSH_API_VERSION_MAJOR < 5
+            gmsh.option.setString("General.GraphicsFontEngine", "Cairo")
+            gmsh.option.setString("View.Format", "%.6g")
+        else
+            gmsh.option.setString("View.NumberFormat", "%.6g")
+        end
 
         material = mat
 

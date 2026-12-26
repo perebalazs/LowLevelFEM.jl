@@ -1,33 +1,30 @@
+# FLTK support is a build option. The API also defines fltk.run in headless builds.
+function _require_gmsh_gui()
+    "Fltk" in split(gmsh.option.getString("General.BuildOptions")) && return
+    error("The active gmsh_jll library (Gmsh $(gmsh.GMSH_API_VERSION)) was built without FLTK. " *
+          "Resolve the Julia project with a GUI-enabled gmsh_jll 4.x and restart Julia.")
+end
+
 """
     openPreProcessor(; openGL=true)
 
-Launches the Gmsh preprocessor window with OpenGL disabled by default.
-
-Returns: nothing
-
-Types:
-- `openGL`: Boolean
+Open the current model in the GUI provided by `gmsh_jll`.
+Use `openGL=false` for software rendering.
 """
 function openPreProcessor(; openGL=true)
-    if openGL == false
-        ENV["LIBGL_ALWAYS_SOFTWARE"] = "true"
-    else
-        ENV["LIBGL_ALWAYS_SOFTWARE"] = "false"
-    end
+    _require_gmsh_gui()
+    ENV["LIBGL_ALWAYS_SOFTWARE"] = openGL ? "false" : "true"
     gmsh.fltk.run()
 end
 
 """
-    openPostProcessor(; model=...)
+    openPostProcessor(; model=0)
 
-Launches the Gmsh postprocessor window with the postprocessor tree opened (of `model`).
-
-Returns: nothing
-
-Types:
-- `model`: Int64
+Open the postprocessing tree for `model` in the GUI provided by `gmsh_jll`.
+The GUI shares the current Gmsh session and its in-memory views.
 """
 function openPostProcessor(; model=0)
+    _require_gmsh_gui()
     gmsh.fltk.openTreeItem(LazyString(model)*"Modules/Post-processing")
     gmsh.fltk.run()
 end

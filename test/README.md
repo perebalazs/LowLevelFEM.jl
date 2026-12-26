@@ -17,6 +17,10 @@ The runner always executes two separately named groups:
 - **Legacy:** old elasticity assembly/solves and compatibility comparisons.
   These files can eventually be removed together with their runner includes.
 
+`test_gmsh_compat.jl` checks the same prism's triangular and quadrangular
+traces and verifies that the bundled library includes FLTK. It checks the
+build options without opening a window, so it also runs on headless CI.
+
 Each modern file owns one theme. `test_parameterintegration.jl` checks
 scalar, field and mixed-matrix quadrature, layered stiffness moments,
 metadata compatibility and missing elementwise coefficients in weak forms. `test_multifield.jl` covers block algebra and
