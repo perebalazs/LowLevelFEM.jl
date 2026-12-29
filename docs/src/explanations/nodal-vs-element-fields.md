@@ -40,6 +40,29 @@ Smoothing before differentiation changes the field being differentiated.
 
 ## Components and support
 
+For a 2D problem `U`, the nodal constructors accept two vector entries or
+a 2×2 tensor block. Components can mix numbers and scalar fields. With an
+explicit group you can also use coordinate functions:
+
+```julia
+r = scalarField(U, "body", (x,y,z) -> x)
+u0 = vectorField(U, "body", [0, 0])
+u = vectorField([r, 0])
+v = vectorField(U, "right", [r, (x,y,z) -> y])
+A = tensorField([r 1; 0 2r])
+B = tensorField(U, "body", [1 0; 0 1])
+```
+
+An explicit group limits all components to its nodes. Without a group,
+at least one scalar field supplies the mesh and time grid. All scalar
+fields must belong to the same problem and have matching time grids.
+`vectorField([r, 0, 0])` constructs a three-component field even on a
+planar mesh. The older `vectorField(U, "body", [r, 0, 0])` call uses
+the dimension of `U` and ignores the third entry in 2D.
+
+The 2×2 tensor block fills the upper left of a 3×3 tensor. The remaining
+entries are zero. Supply a full 3×3 matrix to set out-of-plane components.
+
 2D vector unknowns have two nodal DOFs per node, while element-wise Cartesian
 vector data may use three components. Full tensors store nine components
 column-major, `[xx,yx,zx,xy,yy,zy,xz,yz,zz]`. Use component indexing and public

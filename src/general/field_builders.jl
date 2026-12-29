@@ -619,279 +619,160 @@ function scalarField(problem::Problem, phName::String, data::Union{Number,Functi
     return scalarField(problem, [f])
 end
 
+# A scalar component supplies the time grid. Constants and spatial functions
+# are repeated across all columns. Never combine unrelated nodal numberings.
+function _component_times(problem, components)
+    times = nothing
+    for c in components
+        c isa ScalarField || continue
+        c.model === problem ||
+            throw(ArgumentError("ScalarField components must belong to the same Problem."))
+        if times === nothing
+            times = c.t
+        elseif c.t != times
+            throw(ArgumentError("ScalarField components must have identical time grids."))
+        end
+    end
+    return times === nothing ? [0.0] : copy(times)
+end
+
+# Explicit physical groups restrict every component, including supplied fields.
+# Later groups overwrite only the components that they specify.
+function _nodal_group_field(F, problem, groups, names, type)
+    groups isa Vector || throw(ArgumentError("Pass physical group data in a vector of field(...) entries."))
+    t = _component_times(problem, (get(g.values, key, nothing) for g in groups for key in names))
+    n = length(names)
+    a = zeros(n * problem.non, length(t))
+    gmsh.model.setCurrent(problem.name)
+    for group in groups
+        tag = getTagForPhysicalName(group.phName)
+        nodes, xyz = gmsh.model.mesh.getNodesForPhysicalGroup(-1, tag)
+        for (i, key) in enumerate(names)
+            c = get(group.values, key, nothing)
+            c === nothing && continue
+            component = view(a, i:n:size(a, 1), :)
+            if c isa ScalarField
+                values = elementsToNodes(c).a
+                @views component[nodes, :] .= values[nodes, :]
+            elseif c isa Function
+                @views component[nodes, :] .= c.(xyz[1:3:end], xyz[2:3:end], xyz[3:3:end])
+            else
+                component[nodes, :] .= c
+            end
+        end
+    end
+    return F([], a, t, [], length(t), type, problem)
+end
+
+# With no explicit group, keep the element support of elementwise components.
+# Purely nodal inputs can be interleaved directly, without a mesh round trip.
+function _nodal_components(F, data, type)
+    ref = findfirst(c -> c isa ScalarField, data)
+    ref === nothing &&
+        throw(ArgumentError("Include a ScalarField or supply a Problem and physical group."))
+    problem = data[ref].model
+    t = _component_times(problem, data)
+    if any(c -> c isa ScalarField && !isNodal(c), data)
+        if type === :v2D
+            return projectTo2D(elementsToNodes(VectorField([data[1], data[2], 0])))
+        end
+        return elementsToNodes(F(data))
+    end
+    n = length(data)
+    a = Matrix{Float64}(undef, n * problem.non, length(t))
+    for (i, c) in enumerate(data)
+        c isa Union{ScalarField,Number} ||
+            throw(ArgumentError("Components must be numbers or ScalarFields without a physical group."))
+        a[i:n:end, :] .= c isa ScalarField ? c.a : c
+    end
+    return F([], a, t, [], length(t), type, problem)
+end
+
 """
-    vectorField(problem::Problem, dataField::Vector{BoundaryCondition})
+    vectorField(problem, dataField::Vector{BoundaryCondition})
+    vectorField(problem, phName, components)
+    vectorField(components)
 
-Defines a vector field from `dataField`, which is a tuple of `name` of physical group and
-prescribed values or functions. Mesh details are in `problem`. `type` can be an arbitrary `Symbol`,
-e.g., `:u` or `:f`.
+Build a nodal vector field. On a physical group, use numbers, functions
+`(x,y,z) -> value` or scalar fields from the same problem. A 2D problem
+accepts two entries or the legacy three entries (the third is ignored).
+A 3D problem requires three entries.
 
-Return: VectorField
-
-Types:
-- `problem`: Problem
-- `dataField`: Vector{BoundaryCondition}
-
-# Examples
+Without a group, supply at least one `ScalarField` and optionally numbers.
+The component count selects `:v2D` or `:v3D`. Scalar fields must share a
+problem and time grid. Elementwise values are averaged at shared nodes.
 
 ```julia
-f1(x, y, z) = sin(x)
-f2(x, y, z) = 5y
-ff1 = field("face1", fx=f1, fy=f2, fz=0)
-ff2 = field("face2", fx=f2, fy=f1, fz=1)
-qq = vectorField(problem, [ff1, ff2])
-qq0 = showDoFResults(qq)
-
-qq2 = vectorField(problem, "body", [1, 2, ff2])
+r = scalarField(U, "body", (x,y,z) -> x)
+u = vectorField(U, "body", [0, 0])
+v = vectorField(U, "body", [r, (x,y,z) -> y])
+w = vectorField([r, 0])
+q = vectorField(U, [field("body", fx=r, fy=0), field("left", fy=1)])
 ```
-
-Here VectorField is defined in nodes.
 """
 function vectorField(problem, dataField)
-    if !isa(dataField, Vector)
-        error("vectorField: dataField are not arranged in a vector. Put them in [...]")
-    end
-    gmsh.model.setCurrent(problem.name)
-    pdim = problem.dim
-    non = problem.non
-    field = zeros(non * pdim)
-    
-    for i in 1:length(dataField)
-        #name, f, fx, fy, fz, fxy, fyz, fzx, fyx, fzy, fxz = dataField[i]
-        name = dataField[i].phName
-        vals = dataField[i].values
-        fx = get(vals, :fx, nothing)
-        fy = get(vals, :fy, nothing)
-        fz = get(vals, :fz, nothing)
-        phg = getTagForPhysicalName(name)
-        nodeTags, coord = gmsh.model.mesh.getNodesForPhysicalGroup(-1, phg)
-        if isa(fx, Function) || isa(fy, Function) || isa(fz, Function)
-            xx = coord[1:3:length(coord)]
-            yy = coord[2:3:length(coord)]
-            zz = coord[3:3:length(coord)]
-        end
-        if fx !== nothing
-            nodeTagsX = copy(nodeTags)
-            nodeTagsX *= pdim
-            nodeTagsX .-= (pdim - 1)
-            if isa(fx, Function)
-                ffx = fx.(xx, yy, zz)
-                field[nodeTagsX,:] .= ffx
-            else
-                field[nodeTagsX,:] .= fx
-            end
-        end
-        if fy !== nothing
-            nodeTagsY = copy(nodeTags)
-            nodeTagsY *= pdim
-            nodeTagsY .-= (pdim - 2)
-            if isa(fy, Function)
-                ffy = fy.(xx, yy, zz)
-                field[nodeTagsY,:] .= ffy
-            else
-                field[nodeTagsY,:] .= fy
-            end
-        end
-        if fz !== nothing && pdim == 3
-            nodeTagsZ = copy(nodeTags)
-            nodeTagsZ *= pdim
-            if isa(fz, Function)
-                ffz = fz.(xx, yy, zz)
-                field[nodeTagsZ,:] .= ffz
-            else
-                field[nodeTagsZ,:] .= fz
-            end
-        end
-    end
-    if pdim == 3
-        type = :v3D #Symbol(String(type) * "3D")
-    elseif pdim == 2
-        type = :v2D #Symbol(String(type) * "2D")
-    else
-        error("vectorField: dimension is $pdim")
-    end
-    return VectorField([], reshape(field, :,1), [0], [], 1, type, problem)
+    problem.dim in (2, 3) || throw(DimensionMismatch("vectorField requires a 2D or 3D problem."))
+    names = problem.dim == 2 ? (:fx, :fy) : (:fx, :fy, :fz)
+    type = problem.dim == 2 ? :v2D : :v3D
+    return _nodal_group_field(VectorField, problem, dataField, names, type)
 end
 
-function vectorField(problem::Problem, phName::String, data::Vector)
-    if size(data) == (3,)
-        f = field(phName, fx=data[1], fy=data[2], fz=data[3])
-        return vectorField(problem, [f])
-    else
-        error("vectorField: size of data is $(size(data)).")
-    end
+function vectorField(problem::Problem, phName::String, data::AbstractVector)
+    length(data) == 3 || (problem.dim == 2 && length(data) == 2) ||
+        throw(DimensionMismatch("vectorField: got $(length(data)) components for a $(problem.dim)D problem."))
+    f = field(phName, fx=data[1], fy=data[2], fz=length(data) == 3 ? data[3] : nothing)
+    return vectorField(problem, [f])
 end
 
-vectorField(sm::Vector{ScalarField}) = elementsToNodes(VectorField([sm[1], sm[2], sm[3]]))
-tensorField(sm) = elementsToNodes(TensorField(sm))
+function vectorField(data::AbstractVector)
+    length(data) in (2, 3) || throw(DimensionMismatch("vectorField requires two or three components."))
+    return _nodal_components(VectorField, data, length(data) == 2 ? :v2D : :v3D)
+end
+
+function _tensor_components(data, dim)
+    size(data) == (3, 3) && return data
+    if dim == 2 && size(data) == (2, 2)
+        return [data[1,1] data[1,2] 0; data[2,1] data[2,2] 0; 0 0 0]
+    end
+    throw(DimensionMismatch("tensorField requires a 3×3 matrix or a 2×2 matrix for planar data."))
+end
 
 """
-    tensorField(problem::Problem, dataField::Vector{BoundaryCondition}; type=:e)
+    tensorField(problem, dataField::Vector{BoundaryCondition}; type=:e)
+    tensorField(problem, phName, components; type=:e)
+    tensorField(components)
 
-Defines a vector field from `dataField`, which is a tuple of `name` of physical group and
-prescribed values or functions. Mesh details are in `problem`. `type` can be an arbitrary `Symbol`,
-e.g., `:u` or `:f`.
+Build a nodal tensor field from a 3×3 matrix. A 2×2 matrix is also
+accepted on 2D problems or without an explicit problem. It fills the
+in-plane block, with zero out-of-plane entries. All nine components are
+stored in column-major order, including for nonsymmetric tensors.
 
-Return: TensorField
-
-Types:
-- `problem`: Problem
-- `dataField`: Vector{BoundaryCondition}
-
-# Examples
+On a physical group, entries may be numbers, functions of `(x,y,z)` or
+scalar fields. Without a group, use numbers and at least one `ScalarField`.
+Scalar fields must share a problem and time grid. Elementwise values are
+averaged at shared nodes.
 
 ```julia
-f1(x, y, z) = sin(x)
-f2(x, y, z) = 5y
-ff1 = field("face1", fx=f1, fy=f2, fz=0, fxy=1, fyz=1, fzx=f2)
-ff2 = field("face2", fx=f2, fy=f1, fz=1, fxy=1, fyz=f1, fzx=1)
-qq = tensorField(problem, [ff1, ff2])
-qq0 = showDoFResults(qq)
-
-qq2 = tensorField(problem, "body", [1 0 0; 0 2 0; 0 0 f1])
+r = scalarField(U, "body", (x,y,z) -> x)
+A = tensorField(U, "body", [r 1; 0 2])
+B = tensorField([r 0; 0 2r])
+C = tensorField(U, [field("body", fx=r, fy=1, fxy=0)])
 ```
-
-Here TensorField is defined in nodes.
 """
 function tensorField(problem, dataField; type=:e)
-    if !isa(dataField, Vector)
-        error("tensorField!: dataField are not arranged in a vector. Put them in [...]")
-    end
-    gmsh.model.setCurrent(problem.name)
-    pdim = 9
-    non = problem.non
-    field = zeros(non * pdim)
-    
-    for i in 1:length(dataField)
-        #name, f, fx, fy, fz, fxy, fyz, fzx, fyx, fzy, fxz = dataField[i]
-        name = dataField[i].phName
-        vals = dataField[i].values
-        fx = get(vals, :fx, nothing)
-        fy = get(vals, :fy, nothing)
-        fz = get(vals, :fz, nothing)
-        fxy = get(vals, :fxy, nothing)
-        fyz = get(vals, :fyz, nothing)
-        fzx = get(vals, :fzx, nothing)
-        fyx = get(vals, :fyx, nothing)
-        fzy = get(vals, :fzy, nothing)
-        fxz = get(vals, :fxz, nothing)
-        phg = getTagForPhysicalName(name)
-        nodeTags, coord = gmsh.model.mesh.getNodesForPhysicalGroup(-1, phg)
-        if isa(fx, Function) || isa(fy, Function) || isa(fz, Function) || isa(fxy, Function) || isa(fyz, Function) || isa(fzx, Function)
-            xx = coord[1:3:length(coord)]
-            yy = coord[2:3:length(coord)]
-            zz = coord[3:3:length(coord)]
-        end
-        if fx !== nothing
-            nodeTagsX = copy(nodeTags)
-            nodeTagsX *= pdim
-            nodeTagsX .-= (pdim - 1)
-            if isa(fx, Function)
-                ffx = fx.(xx, yy, zz)
-                field[nodeTagsX,:] .= ffx
-            else
-                field[nodeTagsX,:] .= fx
-            end
-        end
-        if fy !== nothing
-            nodeTagsY = copy(nodeTags)
-            nodeTagsY *= pdim
-            nodeTagsY .-= (pdim - 5)
-            if isa(fy, Function)
-                ffy = fy.(xx, yy, zz)
-                field[nodeTagsY,:] .= ffy
-            else
-                field[nodeTagsY,:] .= fy
-            end
-        end
-        if fz !== nothing
-            nodeTagsZ = copy(nodeTags)
-            nodeTagsZ *= pdim
-            if isa(fz, Function)
-                ffz = fz.(xx, yy, zz)
-                field[nodeTagsZ,:] .= ffz
-            else
-                field[nodeTagsZ,:] .= fz
-            end
-        end
-        if fxy !== nothing
-            nodeTagsXY = copy(nodeTags)
-            nodeTagsXY *= pdim
-            nodeTagsXY .-= (pdim - 4)
-            if isa(fxy, Function)
-                ffxy = fxy.(xx, yy, zz)
-                field[nodeTagsXY,:] .= ffxy
-            else
-                field[nodeTagsXY,:] .= fxy
-            end
-        end
-        if fyx !== nothing
-            nodeTagsYX = copy(nodeTags)
-            nodeTagsYX *= pdim
-            nodeTagsYX .-= (pdim - 2)
-            if isa(fyx, Function)
-                ffyx = fyx.(xx, yy, zz)
-                field[nodeTagsYX,:] .= ffyx
-            else
-                field[nodeTagsYX,:] .= fyx
-            end
-        end
-        if fyz !== nothing
-            nodeTagsYZ = copy(nodeTags)
-            nodeTagsYZ *= pdim
-            nodeTagsYZ .-= (pdim - 8)
-            if isa(fyz, Function)
-                ffyz = fyz.(xx, yy, zz)
-                field[nodeTagsYZ,:] .= ffyz
-            else
-                field[nodeTagsYZ,:] .= fyz
-            end
-        end
-        if fzy !== nothing
-            nodeTagsZY = copy(nodeTags)
-            nodeTagsZY *= pdim
-            nodeTagsZY .-= (pdim - 6)
-            if isa(fzy, Function)
-                ffzy = fzy.(xx, yy, zz)
-                field[nodeTagsZY,:] .= ffzy
-            else
-                field[nodeTagsZY,:] .= fzy
-            end
-        end
-        if fzx !== nothing
-            nodeTagsZX = copy(nodeTags)
-            nodeTagsZX *= pdim
-            nodeTagsZX .-= (pdim - 3)
-            if isa(fzx, Function)
-                ffzx = fzx.(xx, yy, zz)
-                field[nodeTagsZX,:] .= ffzx
-            else
-                field[nodeTagsZX,:] .= fzx
-            end
-        end
-        if fxz !== nothing
-            nodeTagsXZ = copy(nodeTags)
-            nodeTagsXZ *= pdim
-            nodeTagsXZ .-= (pdim - 7)
-            if isa(fxz, Function)
-                ffxz = fxz.(xx, yy, zz)
-                field[nodeTagsXZ,:] .= ffxz
-            else
-                field[nodeTagsXZ,:] .= fxz
-            end
-        end
-    end
-    return TensorField([], reshape(field, :,1), [0], [], 1, type, problem)
+    names = (:fx, :fyx, :fzx, :fxy, :fy, :fzy, :fxz, :fyz, :fz)
+    return _nodal_group_field(TensorField, problem, dataField, names, type)
 end
 
-function tensorField(problem::Problem, phName::String, data::Matrix)
-    if size(data) == (3,3)
-        f = field(phName, fx=data[1], fy=data[5], fz=data[9], fxy=data[4], fyz=data[8], fzx=data[3], fyx=data[2], fzy=data[6], fxz=data[7])
-        return tensorField(problem, [f])
-    else
-        error("tensorField: size of data is $(size(data)).")
-    end
+function tensorField(problem::Problem, phName::String, data::AbstractMatrix; type=:e)
+    m = _tensor_components(data, problem.dim)
+    f = field(phName, fx=m[1,1], fy=m[2,2], fz=m[3,3],
+              fxy=m[1,2], fyz=m[2,3], fzx=m[3,1],
+              fyx=m[2,1], fzy=m[3,2], fxz=m[1,3])
+    return tensorField(problem, [f]; type)
 end
+
+tensorField(data::AbstractMatrix) = _nodal_components(TensorField, _tensor_components(data, 2), :tensor)
 
 """
     normalVector(problem::Problem, phName::String) -> VectorField

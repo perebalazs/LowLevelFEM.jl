@@ -165,3 +165,85 @@ end
         end
     end
 end
+
+@testset "Nodal vector and tensor components" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=2, order=2)
+        mat = Material("body")
+        U = Field([mat], type=:VectorField, dim=2, fieldName=:u)
+        x = scalarField(U, "body", (x,y,z)->x)
+        y = ScalarField(U, "body", (x,y,z)->y)
+        yn = elementsToNodes(y)
+        f(x,y,z) = y
+
+        u = vectorField(U, "body", [0, 0])
+        @test isNodal(u) && u.type === :v2D && size(u.a) == (ndofs(U), 1)
+        @test u.a == vectorField(U, "body", [0, 0, 7]).a
+        @test iszero(u.a)
+        for v in (vectorField(U, "body", [x, f]), vectorField(U, "body", [x, y]),
+                  vectorField([x, yn]), vectorField([x, y]))
+            @test v.type === :v2D && v.model === U
+            @test v.a[1:2:end, :] ≈ x.a
+            @test v.a[2:2:end, :] ≈ yn.a
+        end
+        @test vectorField([y, 0]).a ≈ vectorField(U, "body", [y, 0]).a
+        @test vectorField([x, 0, 0]).type === :v3D
+        @test vectorField([x, yn, x]).a ≈ elementsToNodes(VectorField([x, yn, x])).a
+
+        # The group also restricts supplied fields, including on boundary nodes.
+        mask = scalarField(U, "right", 1).a
+        right = vectorField(U, "right", [y, 2])
+        @test right.a[1:2:end, :] ≈ yn.a .* mask
+        @test right.a[2:2:end, :] ≈ 2mask
+        v = vectorField(U, [field("body", fx=x, fy=3), field("right", fy=y)])
+        @test v.a[1:2:end, :] ≈ x.a
+        @test v.a[2:2:end, :] ≈ 3 .* (1 .- mask) .+ yn.a .* mask
+
+        test_constant_field(tensorField(U, "body", [1 2; 3 4]), [1 2 0; 3 4 0; 0 0 0])
+        A = tensorField(U, "body", [x 2; f 4])
+        @test A.type === :e && isNodal(A)
+        @test A.a[1:9:end, :] ≈ x.a
+        @test A.a[2:9:end, :] ≈ yn.a
+        @test all(==(2), A.a[4:9:end, :])
+        @test tensorField([x 2; yn 4]).a ≈ A.a
+        @test tensorField([x 2; y 4]).a ≈ A.a
+        @test tensorField(U, "right", [x 2; y 4]).a ≈ A.a .* repeat(mask, inner=(9,1))
+        @test tensorField(U, "body", [x 2 0; y 4 0; 0 0 0]; type=:tensor).type === :tensor
+
+        history = mergeFields([x, 2x])
+        for v in (vectorField([history, 1]), vectorField(U, "body", [history, 1]))
+            @test v.nsteps == 2 && v.t == history.t
+            @test v.a[1:2:end, :] == history.a
+            @test all(isone, v.a[2:2:end, :])
+        end
+        H = tensorField(U, "body", [history f; 0 1])
+        @test H.t == history.t && H.a[1:9:end, :] == history.a
+        @test H.a[4:9:end, :] ≈ repeat(yn.a, 1, 2)
+        @test tensorField([history 0; 0 1]).a ≈ tensorField([nodesToElements(history) 0; 0 1]).a
+
+        other = Field([mat], type=:ScalarField, dim=2, fieldName=:s)
+        s = scalarField(other, "body", 1)
+        @test_throws ArgumentError vectorField([x, s])
+        @test_throws ArgumentError tensorField(U, "body", [s 0; 0 1])
+        @test_throws ArgumentError vectorField(U, "body", [x, history])
+        @test_throws ArgumentError tensorField([x 0; 0 history])
+        @test_throws ArgumentError vectorField([1, 2])
+        @test_throws ArgumentError tensorField([1 2; 3 4])
+        @test_throws DimensionMismatch vectorField(U, "body", [1])
+        @test_throws DimensionMismatch tensorField(zeros(2, 3))
+    end
+
+    with_test_gmsh() do
+        structured_box_mesh(n=1, order=3)
+        U = Field([Material("body")], type=:VectorField, dim=3, fieldName=:u, basis=:spectral)
+        z = ScalarField(U, "body", (x,y,z)->z)
+        zn = elementsToNodes(z)
+        @test vectorField(U, "body", [1, z, 3]).a ≈ vectorField([1, zn, 3]).a
+        @test vectorField([1, z, 3]).a ≈ vectorField([1, zn, 3]).a
+        M = [1 2 3; 4 z 6; 7 8 9]
+        @test tensorField(U, "body", M).a ≈ tensorField(M).a
+        @test tensorField(M).a ≈ tensorField([1 2 3; 4 zn 6; 7 8 9]).a
+        @test_throws DimensionMismatch vectorField(U, "body", [0, 0])
+        @test_throws DimensionMismatch tensorField(U, "body", zeros(2, 2))
+    end
+end
