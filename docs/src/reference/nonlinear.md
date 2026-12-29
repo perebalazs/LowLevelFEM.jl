@@ -69,6 +69,34 @@ evaluation. Choose `:production` if faster repeated calls outweigh the
 longer first compilation. An explicit mode applies only to that response
 or density. All modes use the same quadrature and derivatives.
 
+## Pointwise coefficients and allocations
+
+Pass spatially varying coefficients to the density so that nonlinear
+operations act on their interpolated values. For example, on a 2D
+meridional mesh with radial coordinate `x` and axial coordinate `y`:
+
+```julia
+using LinearAlgebra
+R = ScalarField(U, "body", (x,y,z) -> x)
+ψ = let C = ConstitutiveMatrix(:Axisymmetric, mat)
+    (g, u, r) -> begin
+        ε = [g[1], g[4], u[1]/r, g[2]+g[3]]
+        π*r*dot(ε, C, ε)
+    end
+end
+Π = ∫(Potential(ψ; mode=:production)(Grad(U), U, R); Ω="body")
+```
+
+Here `u[1]/r` is evaluated at the quadrature point. Passing `1/R` as a
+coefficient would interpolate nodal reciprocals, which are undefined on
+the axis. For a mesh touching the axis, constrain the radial displacement
+there and use interior Gauss points. If a quadrature point lies on the
+axis, the density must also handle the regular limit of the quotient.
+
+The `let` block captures the material matrix locally. The three-argument
+`dot` avoids a temporary matrix-vector product. Operator input vectors are
+reused within each worker. Use `copy` to keep values beyond the current call.
+
 ## Single-field energy functionals
 
 Bare operators defer integration until a nodal field is supplied. For a bar

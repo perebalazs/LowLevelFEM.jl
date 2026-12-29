@@ -59,6 +59,8 @@ dual numbers) and return a real scalar, vector or matrix with the number of
 components expected by the test operator. Operator arguments with one output
 component are scalars; others are vectors in the existing DSL component order.
 Matrices returned by the response are flattened in column-major order.
+Input vectors are worker-local scratch buffers. Copy them if you need to
+retain their values beyond a pointwise call.
 
 Several operator arguments can be supplied, including different nodal
 solutions on the same mesh, e.g. `q(T(t), Grad(U)(u))`. Fixed numeric and ScalarField coefficients
@@ -98,6 +100,8 @@ its test operator. Fields appear in the order of their first occurrence,
 and several operators can act on the same field. One-component operators
 pass scalars. Operators with multiple components pass vectors in DSL order.
 Explicit coefficient arguments are held fixed in both variations.
+Input vectors are reused between quadrature points. Copy them before
+retaining them outside the density.
 
 With bare operators instead of current states, e.g. `∫(Potential(ψ)(G); Ω="body")`,
 the integral creates an [`EnergyFunctional`](@ref) for later evaluation.
@@ -355,14 +359,26 @@ _nonlinear_components(x) = throw(ArgumentError("Nonlinear response must return a
 struct _NLScalarSlot
     i::Int
 end
-struct _NLVectorSlot
+mutable struct _NLVectorSlot
     range::UnitRange{Int}
+    buffer::Any
 end
-mutable struct _NLFixedSlot
-    value::Any
+mutable struct _NLFixedSlot{T}
+    value::T
 end
 _nl_decode(x,s::_NLScalarSlot) = x[s.i]
-_nl_decode(x,s::_NLVectorSlot) = x[s.range]
+@inline function _nl_decode(x::AbstractVector{T}, s::_NLVectorSlot) where T
+    # Keep a real Vector for user methods, without allocating a fresh slice
+    # of (possibly nested) dual numbers at every quadrature point. Each
+    # worker owns its slots. The AD tag and chunk size are part of T.
+    buf = s.buffer
+    n = length(s.range)
+    if !(buf isa Vector{T}) || length(buf) != n
+        buf = Vector{T}(undef, n)
+        s.buffer = buf
+    end
+    return copyto!(buf, 1, x, first(s.range), n)
+end
 _nl_decode(x,s::_NLFixedSlot) = s.value
 struct _NLPointFunction{F,S}
     fun::F
@@ -387,19 +403,40 @@ function (f::_NLPotentialFunction)(x)
     return value
 end
 
-_nl_slot(a::_NLInput) = length(a.range)==1 ? _NLScalarSlot(first(a.range)) : _NLVectorSlot(a.range)
-_nl_slot(::_NonlinearFixed) = _NLFixedSlot(nothing)
+_nl_slot(a::_NLInput) = length(a.range)==1 ? _NLScalarSlot(first(a.range)) : _NLVectorSlot(a.range, nothing)
+# Prepared scalar coefficients (including nodal coordinates) always
+# evaluate to Float64. Keep them concrete in specialized point functions.
+_nl_slot(::_NonlinearFixed{<:Union{Float64,Dict{Int,Matrix{Float64}},_GLLCoefficient}}) = _NLFixedSlot(0.0)
+_nl_slot(::_NonlinearFixed) = _NLFixedSlot{Any}(nothing)
+
+@inline function _nl_update_fixed!(slots, inputs, elem, hgp)
+    map(slots, inputs) do slot, arg
+        if arg isa _NonlinearFixed
+            slot.value = _nonlinear_fixed_at_gp(arg.value, elem, hgp)
+        end
+        nothing
+    end
+    return nothing
+end
 
 function _nonlinear_gradients!(ws, P, edim, nn, nip, grad)
-    dh = ws.∂h
-    edim == 0 && return fill!(dh, 0)
-    # Gmsh stores three reference derivatives per node, also on faces.
-    # Transform all basis gradients at a point in one matrix product.
-    reference = reshape(grad, 3, nn, nip)
+    edim == 0 && return fill!(ws.∂h, 0)
+    return _nl_transform_gradients!(ws.∂h, ws.Jac, grad, nn, nip, Val(P.dim), Val(Int(edim)))
+end
+
+# Specialize the small Jacobian algebra once per dimension pair. Gmsh
+# stores three reference derivatives per node, including on edges/faces.
+function _nl_transform_gradients!(dh, jac, grad, nn, nip, ::Val{D}, ::Val{E}) where {D,E}
     for k in 1:nip
-        J = view(ws.Jac,1:P.dim,3k-2:3k-3+edim)
-        transform = edim == P.dim ? inv(J)' : J*inv(J'*J)
-        mul!(view(dh,:, (k-1)*nn+1:k*nn), transform, view(reference,1:edim,:,k))
+        J = SMatrix{D,E}(view(jac, 1:D, 3k-2:3k-3+E))
+        transform = E == D ? inv(J)' : J * inv(J' * J)
+        @inbounds for a in 1:nn, i in 1:D
+            v = 0.0
+            for j in 1:E
+                v += transform[i,j] * grad[3a-3+j,k]
+            end
+            dh[i,(k-1)*nn+a] = v
+        end
     end
     return dh
 end
@@ -532,9 +569,13 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                 return _NonlinearFixed(_prepare_coefficient(arg,domain))
             end
         end
+        # Keep the original tuple for the point law, but iterate only over
+        # operators in the matrix products, using a homogeneous container.
+        active = _NLInput[arg for arg in inputs if arg isa _NLInput]
+        nvars = ninput::Int
         nout, test_slots = if from_potential
             # Each operator supplies its own test matrix and Hessian rows.
-            ninput, [(i, arg.trial, arg.range) for (i,arg) in enumerate(inputs) if arg isa _NLInput]
+            nvars, [(i, arg.trial, arg.range) for (i,arg) in enumerate(active)]
         else
             outdim = first(testplans).outdim
             all(t -> t.outdim == outdim,testplans) ||
@@ -566,15 +607,15 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                     ws = geometry === nothing ? OperatorWorkspace(P.dim,nn,nip,1,1,1,1) : nothing
                     base_matrices=[zeros(op_outdim(op,Q),nn*Q.pdim) for (Q,op) in bases]
                     tw=[_nl_operator_workspace(t,nn) for t in testplans]
-                    iw=map(a -> a isa _NLInput ? _nl_operator_workspace(a.plan,nn) : nothing,inputs)
-                    tmp=want_K ? map(a -> a isa _NLInput ? zeros(nout,nn*a.plan.pdim) : nothing, inputs) : nothing
-                    input_matrices=Vector{Union{Nothing,Matrix{Float64}}}(nothing,length(inputs))
+                    iw=[_nl_operator_workspace(a.plan,nn) for a in active]
+                    tmp=want_K ? [zeros(nout,nn*a.plan.pdim) for a in active] : nothing
+                    input_matrices=Vector{Matrix{Float64}}(undef,length(active))
                     test_matrices=Vector{Matrix{Float64}}(undef,length(testplans))
                     re=want_r ? [zeros(nn*S.pdim) for S in tests] : nothing
                     Ke=want_K ? [zeros(nn*S.pdim,nn*Q.pdim) for S in tests,Q in trials] : nothing
                     energy=0.0
                     ue=[zeros(nn*Q.pdim) for Q in trials]
-                    z=zeros(ninput)
+                    z=zeros(nvars)
                     slots=map(_nl_slot,inputs)
                     pointfun = from_potential ? _NLPotentialFunction(term.response.fun,slots) :
                                _NLPointFunction(term.response.fun,slots,nout)
@@ -603,16 +644,12 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                             for j in eachindex(testplans)
                                 test_matrices[j]=_nonlinear_operator_at_gp!(tw[j],testplans[j],base_matrices,elem,hgp)
                             end
-                            for j in eachindex(inputs)
-                                arg=inputs[j]
-                                if arg isa _NLInput
-                                    B=_nonlinear_operator_at_gp!(iw[j],arg.plan,base_matrices,elem,hgp)
-                                    input_matrices[j]=B
-                                    mul!(view(z,arg.range),B,ue[arg.trial])
-                                else
-                                    slots[j].value=_nonlinear_fixed_at_gp(arg.value,elem,hgp)
-                                end
+                            for (j,arg) in enumerate(active)
+                                B=_nonlinear_operator_at_gp!(iw[j],arg.plan,base_matrices,elem,hgp)
+                                input_matrices[j]=B
+                                mul!(view(z,arg.range),B,ue[arg.trial])
                             end
+                            _nl_update_fixed!(slots,inputs,elem,hgp)
                             wcoef=W===nothing ? 1.0 : _eval_coefficient_at_gp(W,elem,hgp)
                             wcoef isa Number || throw(ArgumentError("Nonlinear weight must be scalar."))
                             w = integration_weights[k]*wcoef
@@ -632,9 +669,7 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                                 s = _potential_gradient!(ad,pointfun,z)
                             end
                             if want_K
-                                for j in eachindex(inputs)
-                                    arg=inputs[j]
-                                    arg isa _NLInput || continue
+                                for (j,arg) in enumerate(active)
                                     mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
                                 end
                             end
@@ -645,9 +680,7 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                                     mul!(re[a],transpose(Btest),response,w,1.0)
                                 end
                                 want_K || continue
-                                for j in eachindex(inputs)
-                                    arg=inputs[j]
-                                    arg isa _NLInput || continue
+                                for (j,arg) in enumerate(active)
                                     product = from_potential ? view(tmp[j],rows,:) : tmp[j]
                                     mul!(Ke[a,arg.trial],transpose(Btest),product,w,1.0)
                                 end

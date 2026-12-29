@@ -185,3 +185,32 @@ end
         @test calls == fill(2, points)
     end
 end
+
+@testset "Axisymmetric potential with interleaved fixed coefficients" begin
+    with_test_gmsh() do
+        structured_rect_mesh(n=3, order=1)
+        mat = Material("body")
+        U = Field([mat]; type=:VectorField, dim=2, fieldName=:u)
+        R = ScalarField(U, "body", (x,y,z) -> x)
+        u = vectorField(U, "body", [(x,y,z) -> x*(1+y), (x,y,z) -> x-2y])
+        Kref = stiffnessMatrix(Problem([mat]; type=:AxiSymmetric))
+        C = ConstitutiveMatrix(:Axisymmetric, mat)
+        # Keep Vector dispatch, with distinct buffers for the two operators.
+        function density(g::Vector, r, v::Vector, scale)
+            e = [g[1], g[4], v[1]/r, g[2]+g[3]]
+            return scale*r*dot(e,C,e)
+        end
+        for mode in (:auto, :production)
+            ψ = Potential(density; mode)
+            Π = ∫(ψ(Grad(U), R, U, π); threads=:auto, cache=AssemblyCache())
+            E, f, K = variations(Π, u)
+            @test all(isfinite, nonzeros(K.A))
+            @test K.A ≈ Kref.A
+            @test f.a ≈ Kref.A*u.a
+            @test E ≈ dot(u.a,f.a)/2
+            @test Π(u) ≈ E
+            @test δ(Π)(u).a ≈ f.a
+            @test δ²(Π)(u).A ≈ K.A
+        end
+    end
+end
