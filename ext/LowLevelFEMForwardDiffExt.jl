@@ -24,21 +24,53 @@ function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace,f,x)
     return ForwardDiff.DiffResults.value(result),ForwardDiff.DiffResults.jacobian(result)
 end
 
+# Differentiate the in-place gradient so the callable and both AD workspaces
+# live for the whole worker loop. The outer Jacobian supplies the dual input
+# type on the first call. Both levels keep ForwardDiff's default tag checks.
+mutable struct PointGradient{F,T}
+    density::F
+    value::T
+    config::Union{Nothing,ForwardDiff.GradientConfig}
+end
+
+function (g::PointGradient)(y, z)
+    if g.config === nothing
+        g.config = ForwardDiff.GradientConfig(g.density, z)
+    end
+    return point_gradient!(g, y, z, g.config)
+end
+
+# Specialize on the gradient config before constructing the result wrapper.
+function point_gradient!(g, y, z, config)
+    result = ForwardDiff.DiffResults.DiffResult(zero(eltype(y)), y)
+    result = ForwardDiff.gradient!(result, g.density, z, config)
+    g.value = ForwardDiff.value(ForwardDiff.DiffResults.value(result))
+    return y
+end
+
+struct PotentialADWorkspace{G,C,V,M}
+    grad!::G
+    config::C
+    gradient::V
+    hessian::M
+end
+
 function LowLevelFEM._nonlinear_ad_workspace(f::LowLevelFEM._NLPotentialFunction, x::AbstractVector)
-    result = ForwardDiff.DiffResults.HessianResult(x)
-    config = ForwardDiff.HessianConfig(f, result, x)
-    return NonlinearADWorkspace(config, result)
+    grad! = PointGradient(f, zero(eltype(x)), nothing)
+    gradient = similar(x)
+    config = ForwardDiff.JacobianConfig(grad!, gradient, x)
+    return PotentialADWorkspace(grad!, config, gradient, similar(x, length(x), length(x)))
 end
 
-function LowLevelFEM._nonlinear_value_jacobian!(ws::NonlinearADWorkspace, f::LowLevelFEM._NLPotentialFunction, x)
-    result = ForwardDiff.hessian!(ws.result, f, x, ws.config)
-    return ForwardDiff.DiffResults.gradient(result), ForwardDiff.DiffResults.hessian(result)
+function LowLevelFEM._nonlinear_value_jacobian!(ws::PotentialADWorkspace, f, x)
+    ws.grad!.density = f
+    ForwardDiff.jacobian!(ws.hessian, ws.grad!, ws.gradient, x, ws.config)
+    return ws.gradient, ws.hessian
 end
 
-function LowLevelFEM._potential_variations!(ws::NonlinearADWorkspace, f::LowLevelFEM._NLPotentialFunction, x)
-    result = ForwardDiff.hessian!(ws.result, f, x, ws.config)
-    return ForwardDiff.DiffResults.value(result), ForwardDiff.DiffResults.gradient(result),
-           ForwardDiff.DiffResults.hessian(result)
+function LowLevelFEM._potential_variations!(ws::PotentialADWorkspace, f, x)
+    gradient, hessian = LowLevelFEM._nonlinear_value_jacobian!(ws, f, x)
+    return ws.grad!.value, gradient, hessian
 end
 
 function LowLevelFEM._potential_gradient_workspace(f::LowLevelFEM._NLPotentialFunction, x::AbstractVector)

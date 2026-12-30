@@ -186,6 +186,22 @@ end
     end
 end
 
+@testset "Reuse of pointwise potential derivatives" begin
+    # Exercise multiple chunks, changes of state and a constant Hessian offset.
+    n = 17
+    density(z) = 2.0 + sum(sin, z) + z[1]^2*z[end] + sum(z)^2
+    slot = LowLevelFEM._NLVectorSlot(1:n, nothing)
+    point = LowLevelFEM._NLPotentialFunction(density, (slot,))
+    x = collect(range(-0.2, 0.3; length=n))
+    ws = LowLevelFEM._nonlinear_ad_workspace(point, x)
+    for z in (x, -2x, zero(x), x)
+        E, g, H = LowLevelFEM._potential_variations!(ws, point, z)
+        @test E ≈ density(z)
+        @test g ≈ ForwardDiff.gradient(density, z)
+        @test H ≈ ForwardDiff.hessian(density, z)
+    end
+end
+
 @testset "Axisymmetric potential with interleaved fixed coefficients" begin
     with_test_gmsh() do
         structured_rect_mesh(n=3, order=1)

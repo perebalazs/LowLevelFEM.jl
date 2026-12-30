@@ -512,6 +512,39 @@ function _assemble_nonlinear_term(term,dom,weight,gauss,workers,cache,mode=:both
     return _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
 end
 
+# Keep the pointwise products specialized on concrete operator buffers and
+# AD outputs. In particular, views of the input and tangent need not escape.
+function _nl_gather_inputs!(z, input_matrices, active, iw, base_matrices, elem, hgp, ue)
+    for (j,arg) in enumerate(active)
+        B=_nonlinear_operator_at_gp!(iw[j],arg.plan,base_matrices,elem,hgp)
+        input_matrices[j]=B
+        mul!(view(z,arg.range),B,ue[arg.trial])
+    end
+    return nothing
+end
+
+function _nl_accumulate!(Ke, re, tmp, active, input_matrices, test_matrices,
+                         test_slots, s, derivative, w, from_potential)
+    if Ke !== nothing
+        for (j,arg) in enumerate(active)
+            mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
+        end
+    end
+    for (i_test,a,rows) in test_slots
+        Btest = from_potential ? input_matrices[i_test] : test_matrices[i_test]
+        if re !== nothing
+            response = from_potential ? view(s,rows) : s
+            mul!(re[a],transpose(Btest),response,w,1.0)
+        end
+        Ke === nothing && continue
+        for (j,arg) in enumerate(active)
+            product = from_potential ? view(tmp[j],rows,:) : tmp[j]
+            mul!(Ke[a,arg.trial],transpose(Btest),product,w,1.0)
+        end
+    end
+    return nothing
+end
+
 # Each nonlinear term may have several test and trial fields, with different
 # component counts but a common reference mesh and integration rule.
 function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
@@ -644,11 +677,7 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                             for j in eachindex(testplans)
                                 test_matrices[j]=_nonlinear_operator_at_gp!(tw[j],testplans[j],base_matrices,elem,hgp)
                             end
-                            for (j,arg) in enumerate(active)
-                                B=_nonlinear_operator_at_gp!(iw[j],arg.plan,base_matrices,elem,hgp)
-                                input_matrices[j]=B
-                                mul!(view(z,arg.range),B,ue[arg.trial])
-                            end
+                            _nl_gather_inputs!(z, input_matrices, active, iw, base_matrices, elem, hgp, ue)
                             _nl_update_fixed!(slots,inputs,elem,hgp)
                             wcoef=W===nothing ? 1.0 : _eval_coefficient_at_gp(W,elem,hgp)
                             wcoef isa Number || throw(ArgumentError("Nonlinear weight must be scalar."))
@@ -668,23 +697,8 @@ function _assemble_nonlinear_kernel(term,dom,weight,gauss,workers,cache,mode)
                                 ad === nothing && (ad = _potential_gradient_workspace(pointfun,z))
                                 s = _potential_gradient!(ad,pointfun,z)
                             end
-                            if want_K
-                                for (j,arg) in enumerate(active)
-                                    mul!(tmp[j],view(derivative,:,arg.range),input_matrices[j])
-                                end
-                            end
-                            for (i_test,a,rows) in test_slots
-                                Btest = from_potential ? input_matrices[i_test] : test_matrices[i_test]
-                                if want_r
-                                    response = from_potential ? view(s,rows) : s
-                                    mul!(re[a],transpose(Btest),response,w,1.0)
-                                end
-                                want_K || continue
-                                for (j,arg) in enumerate(active)
-                                    product = from_potential ? view(tmp[j],rows,:) : tmp[j]
-                                    mul!(Ke[a,arg.trial],transpose(Btest),product,w,1.0)
-                                end
-                            end
+                            _nl_accumulate!(Ke, re, tmp, active, input_matrices, test_matrices,
+                                            test_slots, s, want_K ? derivative : nothing, w, from_potential)
                         end
                         if want_r
                             for (a,S) in enumerate(tests), n in 1:nn, c in 1:S.pdim
